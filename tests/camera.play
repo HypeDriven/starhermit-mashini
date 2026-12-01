@@ -10,7 +10,7 @@ frames 3
 save garage
 tap 50% 94%
 frames 10
-expect Options
+expect Tracks
 save tabletop
 frames 1000
 save follow
@@ -20,6 +20,6 @@ tap 96% 6%
 frames 5
 expect Mashini
 save awake
-tap 96% 6%
-frames 3
+swipe 96% 6% 96% 6% 50
+frames 40
 expect Reset track

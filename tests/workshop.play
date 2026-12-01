@@ -24,13 +24,14 @@ save garage
 expect Go!
 tap 50% 94%
 frames 3
-tap 96% 6%
-frames 3
+swipe 96% 6% 96% 6% 50
+frames 40
 expect Camera: off
-tap 35% 94%
+tap 61% 39%
 expect Zoom in
-tap 35% 94%
-tap 65% 94%
+tap 61% 39%
+expect Camera: off
+tap 50% 90%
 frames 3
 tap 25% 47%
 frames 3
@@ -49,7 +50,7 @@ frames 3
 expect Tap the tabletop
 tap 58% 48%
 frames 5
-expect Options
+expect Tracks
 save bucket
 tap 34% 94%
 frames 3
@@ -63,7 +64,7 @@ frames 3
 expect Place track
 tap 74% 55%
 frames 4
-expect Options
+expect Tracks
 save placed
 tap 34% 94%
 frames 3
@@ -77,7 +78,7 @@ tap 27% 83%
 frames 3
 tap 52% 50%
 frames 3
-expect Options
+expect Tracks
 save single
 tap 34% 94%
 frames 3
@@ -85,7 +86,7 @@ tap 42% 94%
 frames 3
 tap 74% 94%
 frames 3
-expect Options
+expect Tracks
 save restored
 tap 34% 94%
 frames 3
@@ -98,5 +99,5 @@ frames 3
 expect Place track
 tap 66% 44%
 frames 3
-expect Options
+expect Tracks
 save junction

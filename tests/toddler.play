@@ -8,29 +8,32 @@ expect Orchard Pickup
 tap 64% 85%
 tap 50% 94%
 frames 4
-tap 96% 6%
+swipe 96% 6% 96% 6% 50
+frames 40
 expect Toddler: off
-tap 50% 75%
+tap 39% 39%
 expect Toddler: on
-tap 65% 94%
+tap 50% 90%
 frames 3
 tap 65% 94%
-expect Options
+expect Mashini
 tap 34% 94%
-expect Options
-tap 96% 6%
+expect Mashini
+swipe 96% 6% 96% 6% 50
+frames 40
 expect Toddler: on
-tap 50% 85%
+tap 61% 49%
 frames 2
 expect Choose a track
 tap 50% 26%
 frames 3
-expect Options
-tap 96% 6%
+expect Mashini
+swipe 96% 6% 96% 6% 50
+frames 40
 expect Toddler: on
-tap 50% 75%
+tap 39% 39%
 expect Toddler: off
-tap 65% 94%
+tap 50% 90%
 frames 3
 expect Tracks
 expect Garage

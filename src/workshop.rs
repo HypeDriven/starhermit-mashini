@@ -17,6 +17,8 @@ const CREAM: u32 = 0xfff5df;
 const INK: u32 = 0x183e39;
 const GO: u32 = 0x187047;
 const RED: u32 = 0xbd4934;
+/// How long the ⋯ menu button is held before the menu opens (as Smearoo's).
+const MENU_HOLD_SECONDS: f64 = 0.65;
 #[derive(Copy, Clone, PartialEq)]
 enum Page {
     Play,
@@ -84,6 +86,12 @@ struct Toybox {
     cam: [f32; 3],
     target: [f32; 3],
     buttons: Vec<(f32, f32, f32, f32, u8)>,
+    /// The ⋯ menu button's hit area while it shows (Play page).
+    menu_area: Option<[f32; 4]>,
+    /// When the ⋯ button was pressed, while it is held.
+    menu_hold: Option<f64>,
+    /// The open dialog's card (menu, track picker): taps outside it close the dialog.
+    card: Option<[f32; 4]>,
     finger: Option<(f32, f32, f32, f32, bool)>,
     touch_time: f64,
     music: Rc<Cell<Handle>>,
@@ -204,6 +212,49 @@ fn rect(x: f32, y: f32, w: f32, h: f32, r: f32, c: u32) {
         "roundRect",
         format!("[{},{},{},{},{},{c}]", N(x), N(y), N(w), N(h), N(r)),
     )
+}
+/// A dialog's dimmed backdrop over the whole frame, and its card.
+fn dialog_card(f: &FrameInfo, card: [f32; 4], s: f32) {
+    d(
+        "rect",
+        format!(
+            "[0,0,{},{},[0.07,0.15,0.14,0.42]]",
+            f.width, f.height
+        ),
+    );
+    let [x, y, w, h] = card;
+    rect(x, y + 4. * s, w, h, 18. * s, 0x9a876a);
+    rect(x, y, w, h, 18. * s, 0xeee2c9);
+}
+/// The ⋯ menu button (as Smearoo's), centred in `area`, with the hold's progress ring
+/// (`progress` 0–1) while it is held.
+fn menu_button(area: [f32; 4], s: f32, progress: Option<f32>) {
+    let x = area[0] + area[2] / 2.;
+    let y = area[1] + area[3] / 2.;
+    let size = 20. * s;
+    rect(x - size / 2., y - size / 2. + 2. * s, size, size, 6. * s, 0x9a876a);
+    rect(x - size / 2., y - size / 2., size, size, 6. * s, CREAM);
+    for offset in [-1., 0., 1.] {
+        d(
+            "circle",
+            format!("[{},{},{},{INK}]", N(x + offset * 4. * s), N(y), N(1.25 * s)),
+        );
+    }
+    if let Some(progress) = progress.filter(|p| *p > 0.) {
+        let start = -std::f32::consts::FRAC_PI_2;
+        d(
+            "strokeArc",
+            format!(
+                "[{},{},{},{},{},{GO},{}]",
+                N(x),
+                N(y),
+                N(11. * s),
+                N(start),
+                N(start + std::f32::consts::TAU * progress.min(1.)),
+                N(2. * s)
+            ),
+        );
+    }
 }
 fn garage_card_height(f: &FrameInfo) -> f32 {
     let s = f.scale.max(0.8);
@@ -349,6 +400,7 @@ impl Toybox {
         }
     }
     fn page(&mut self, p: Page) {
+        self.menu_hold = None;
         self.edit = None;
         self.track_family = None;
         if !matches!(p, Page::Place(..)) {
@@ -358,6 +410,17 @@ impl Toybox {
         self.apart = p == Page::Parts;
         self.spread = 0.;
         self.preview()
+    }
+    /// Closes the open dialog: the track picker back to the menu, the menu to play.
+    fn close_dialog(&mut self) {
+        if !self.click.get().is_none() {
+            audio::play(self.click.get(), 0.35, false).release();
+        }
+        self.page(if self.page == Page::Starters {
+            Page::Options
+        } else {
+            Page::Play
+        });
     }
     fn action(&mut self, id: u8) {
         if self.studio.is_none() {
@@ -393,6 +456,14 @@ impl Toybox {
                 }
             }
             8 => self.page(Page::Options),
+            50 => {
+                self.page(Page::Play);
+                module_call("starhermit:engine", "openMenu", "");
+            }
+            51 => {
+                self.save();
+                module_call("starhermit:engine", "quit", "");
+            }
             48 => {
                 self.starter_page = 0;
                 self.page(Page::Starters)
@@ -651,25 +722,24 @@ impl Toybox {
         bottom: f32,
         s: f32,
     ) {
-        rect(0., 0., f.width as f32, f.height as f32, 0., 0xeee2c9);
+        // A card inset from the edges so the dimmed tabletop around it can close it.
+        let m = 18. * s;
+        let card = [left + m, top + m, width - 2. * m, bottom - top - 2. * m];
+        dialog_card(f, card, s);
+        self.card = Some(card);
+        let p = 10. * s;
+        let (left, top, width, bottom) =
+            (card[0] + p, card[1] + p, card[2] - 2. * p, card[1] + card[3] - p);
         text(
             "Choose a track",
             left + 7. * s,
-            top + 8. * s,
+            top + 4. * s,
             22. * s,
             INK,
             false,
             true,
         );
-        self.button(
-            8,
-            "↩ Back",
-            [left + width - 78. * s, top],
-            [78. * s, 44. * s],
-            INK,
-            s,
-        );
-        let y = top + 52. * s;
+        let y = top + 40. * s;
         let gap = 8. * s;
         let grid =
             crate::starter_grid::StarterGrid::fit(width / s, (bottom - y) / s, STARTERS.len());
@@ -744,6 +814,76 @@ impl Toybox {
             self.buttons.push((x, y, cw, ch, 100 + i as u8));
         }
     }
+    /// The menu the ⋯ button opens: the settings that are not play. Tapping outside the card
+    /// closes it.
+    fn menu_card(&mut self, f: &FrameInfo, left: f32, top: f32, w: f32, bottom: f32, s: f32) {
+        let h = 44. * s;
+        let row_gap = 8. * s;
+        let pad = 14. * s;
+        let rows: Vec<[(u8, &str, u32); 2]> = [
+            Some([
+                (
+                    49,
+                    if self.toddler {
+                        "Toddler: on"
+                    } else {
+                        "Toddler: off"
+                    },
+                    if self.toddler { GO } else { INK },
+                ),
+                (
+                    9,
+                    if self.camera_enabled {
+                        "Camera: on"
+                    } else {
+                        "Camera: off"
+                    },
+                    if self.camera_enabled { GO } else { INK },
+                ),
+            ]),
+            Some([
+                (
+                    7,
+                    if self.voice.is_none() {
+                        "Music: off"
+                    } else {
+                        "Music: on"
+                    },
+                    if self.voice.is_none() { INK } else { GO },
+                ),
+                (48, "Reset track", RED),
+            ]),
+            Some([(50, "Settings", INK), (51, "Quit", INK)]),
+            self.camera_enabled
+                .then_some([(6, "Zoom in", INK), (45, "Zoom out", INK)]),
+        ]
+        .into_iter()
+        .flatten()
+        .collect();
+        let height = |n: f32| 58. * s + n * (h + row_gap) - row_gap + pad;
+        let cw = w.min(440. * s);
+        let x = left + (w - cw) / 2.;
+        // Placed for the tallest menu, so its buttons stay put when the zoom row comes and goes.
+        let y = ((top + bottom) / 2. - height(4.) / 2.).max(top);
+        let card = [x, y, cw, height(rows.len() as f32)];
+        dialog_card(f, card, s);
+        self.card = Some(card);
+        text("Menu", x + cw / 2., y + 14. * s, 24. * s, INK, true, true);
+        let cell = (cw - 2. * pad - row_gap) / 2.;
+        for (r, row) in rows.iter().enumerate() {
+            let by = y + 58. * s + r as f32 * (h + row_gap);
+            for (i, (id, label, color)) in row.iter().enumerate() {
+                self.button(
+                    *id,
+                    label,
+                    [x + pad + i as f32 * (cell + row_gap), by],
+                    [cell, h],
+                    *color,
+                    s,
+                );
+            }
+        }
+    }
     fn hud(&mut self, f: &FrameInfo) {
         self.buttons.clear();
         let s = f.scale.max(0.8);
@@ -753,8 +893,14 @@ impl Toybox {
         let bottom = f.height as f32 - f.safe_area[2] - 10. * s;
         let h = 44. * s;
         let gap = 5. * s;
+        self.menu_area = None;
+        self.card = None;
         if self.page == Page::Starters {
             self.starter_picker(f, left, top, w, bottom, s);
+            return;
+        }
+        if self.page == Page::Options {
+            self.menu_card(f, left, top, w, bottom, s);
             return;
         }
         let inspect = self.inspecting();
@@ -816,35 +962,20 @@ impl Toybox {
         } else {
             let right = left + w;
             let mut controls_right = right;
-            let mut controls_y = top;
             if self.page == Page::Play {
-                let options_width = 72. * s;
-                self.button(
-                    8,
-                    "Options",
-                    [right - options_width, top],
-                    [options_width, h],
-                    INK,
-                    s,
-                );
-                controls_right -= options_width + gap;
-                if w < (166. + 72. + 2. * 44. + 3. * 5.) * s {
-                    controls_right = right;
-                    controls_y = top + 60. * s;
-                }
+                // Non-gameplay settings sit behind the ⋯ button, opened by holding it.
+                let area = [right - 44. * s, top, 44. * s, h];
+                let progress = self.menu_hold.map(|since| {
+                    ((f.time - since) / MENU_HOLD_SECONDS).clamp(0., 1.) as f32
+                });
+                menu_button(area, s, progress);
+                self.menu_area = Some(area);
+                controls_right -= 44. * s + gap;
             }
-            self.button(
-                7,
-                "♫",
-                [controls_right - 93. * s, controls_y],
-                [44. * s, h],
-                if self.voice.is_none() { CREAM } else { INK },
-                s,
-            );
             self.button(
                 3,
                 if self.paused { "▶" } else { "Ⅱ" },
-                [controls_right - 44. * s, controls_y],
+                [controls_right - 44. * s, top],
                 [44. * s, h],
                 if self.paused { GO } else { RED },
                 s,
@@ -866,58 +997,13 @@ impl Toybox {
             }
         };
         match self.page {
-            Page::Starters => {}
+            Page::Starters | Page::Options => {}
             Page::Play if self.toddler => {}
             Page::Play => row(
                 self,
                 &[(1, "↗  Tracks", INK), (2, "+  Garage", INK)],
                 bottom - h,
             ),
-            Page::Options => {
-                let reset_y = bottom
-                    - if self.camera_enabled {
-                        3. * h + 2. * gap
-                    } else {
-                        2. * h + gap
-                    };
-                row(
-                    self,
-                    &[(
-                        49,
-                        if self.toddler {
-                            "Toddler: on"
-                        } else {
-                            "Toddler: off"
-                        },
-                        if self.toddler { GO } else { INK },
-                    )],
-                    reset_y - h - gap,
-                );
-                row(self, &[(48, "Reset track", RED)], reset_y);
-                row(
-                    self,
-                    &[
-                        (
-                            9,
-                            if self.camera_enabled {
-                                "Camera: on"
-                            } else {
-                                "Camera: off"
-                            },
-                            INK,
-                        ),
-                        (0, "Done", RED),
-                    ],
-                    bottom - h,
-                );
-                if self.camera_enabled {
-                    row(
-                        self,
-                        &[(6, "Zoom in", INK), (45, "Zoom out", INK)],
-                        bottom - 2. * h - gap,
-                    )
-                }
-            }
             Page::Bucket(depth) => {
                 row(
                     self,
@@ -1252,6 +1338,16 @@ impl Toybox {
             self.action(id);
             return;
         }
+        if matches!(self.page, Page::Options | Page::Starters) {
+            // A tap on the dimmed backdrop closes the dialog; one on the card does nothing.
+            let inside = self.card.is_some_and(|[a, b, w, h]| {
+                x >= a && x <= a + w && y >= b && y <= b + h
+            });
+            if !inside {
+                self.close_dialog();
+            }
+            return;
+        }
         if let Page::Place(code, direction) = self.page {
             if let Some(pose) = self.placement(code, direction, x, y) {
                 if self.new_layout || self.kinds.len() < 36 {
@@ -1285,7 +1381,7 @@ impl Toybox {
             }
             return;
         }
-        if self.inspecting() || matches!(self.page, Page::Options | Page::Starters) {
+        if self.inspecting() {
             return;
         }
         if self.page == Page::Track && self.pick_track(x, y) {
@@ -1374,6 +1470,23 @@ impl Toybox {
         ])
     }
     fn pointer(&mut self, x: f32, y: f32, kind: u8) {
+        // The ⋯ button: holding it opens the menu (in `update`); a short tap or sliding off
+        // does nothing.
+        let on_menu = self
+            .menu_area
+            .is_some_and(|[a, b, w, h]| x >= a && x <= a + w && y >= b && y <= b + h);
+        if self.menu_hold.is_some() {
+            if kind != 1 || !on_menu {
+                self.menu_hold = None;
+            }
+            return;
+        }
+        if kind == 0 && on_menu {
+            self.menu_hold = Some(FrameInfo::now().time);
+            self.finger = None;
+            self.grab = None;
+            return;
+        }
         match kind {
             0 => {
                 self.finger = Some((x, y, x, y, false));
@@ -1595,6 +1708,9 @@ impl Game for Toybox {
             cam: [0.; 3],
             target: [0.; 3],
             buttons: vec![],
+            menu_area: None,
+            menu_hold: None,
+            card: None,
             finger: None,
             touch_time: -2.,
             music: clip("meadow.opus"),
@@ -1730,11 +1846,19 @@ impl Game for Toybox {
             Event::PointerMove { x, y } if FrameInfo::now().time - self.touch_time > 0.6 => {
                 self.pointer(x, y, 1)
             }
+            // Escape opens and closes the menu at once (no hold), and closes the other pages.
             Event::Key {
                 code: "Escape",
                 pressed: true,
                 ..
-            } => self.page(Page::Play),
+            } => match self.page {
+                Page::Play => self.action(8),
+                Page::Options | Page::Starters => self.close_dialog(),
+                _ => self.page(Page::Play),
+            },
+            Event::Focus { focused: false } | Event::Overlay { open: true } => {
+                self.menu_hold = None
+            }
             _ => {}
         }
     }
@@ -1794,6 +1918,13 @@ impl Game for Toybox {
             self.page == Page::Play && !self.paused && self.finger.is_none(),
         );
         let follow = self.idle_camera.subject(self.selected, self.cars.len());
+        if let Some(since) = self.menu_hold {
+            if self.page != Page::Play || follow.is_some() {
+                self.menu_hold = None;
+            } else if f.time - since >= MENU_HOLD_SECONDS {
+                self.action(8);
+            }
+        }
         let inspect = self.inspecting();
         let studio = self.studio.as_mut().unwrap();
         if studio.level != f.level {
@@ -1921,6 +2052,7 @@ impl Game for Toybox {
         self.portals();
         if follow.is_some() {
             self.buttons.clear();
+            self.menu_area = None;
             return;
         }
         if self.grab.is_some() {

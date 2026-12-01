@@ -1,5 +1,5 @@
 frames 4
-expect Options
+expect Tracks
 save circuit
 frames 235
 save route
@@ -13,13 +13,14 @@ save ripple
 # After 15 s idle the camera follows a car with the controls hidden; a tap brings them back.
 tap 50% 50%
 frames 2
-expect Options
-tap 96% 6%
+expect Tracks
+swipe 96% 6% 96% 6% 50
+frames 40
 expect Reset track
-tap 50% 85%
+tap 61% 49%
 frames 2
 expect Choose a track
 tap 50% 26%
 frames 3
-expect Options
+expect Tracks
 save reset

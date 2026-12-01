@@ -20,14 +20,24 @@ Mashini is a die-cast toy car sandbox on a maple tabletop, built in Rust for the
 - Cars teleport back to the start after three seconds in water, after settling off the road, or after
   60 s of simulation standing still. Departure and arrival are marked by amber and teal particle
   bursts that the scene can hide.
-- **Options → Reset track** opens a grid of nine pictured courses: Pocket Oval, Splash Jump,
+- **Menu**: a small ⋯ button at the top right of the play screen opens the menu when held for
+  0.65 s (a green ring fills around it while held); a short tap, or sliding off before the ring
+  completes, does nothing. Escape opens and closes it at once. The menu holds the settings that are
+  not play: **Toddler**, manual **Camera** (with **Zoom in / Zoom out** while on), **Music**,
+  **Reset track**, **Settings** (the engine's Options) and **Quit**. The pause button stays on the
+  play screen beside it.
+- Dialogs (the menu and the track picker) have no close button: they dim the tabletop, and a tap
+  beside the card closes them (the picker back to the menu, the menu back to play); a tap on the
+  card that hits no button does nothing. Escape closes them the same way.
+- **Menu → Reset track** opens a grid of nine pictured courses: Pocket Oval, Splash Jump,
   Switchback Run, then the stunt courses Ribbon Leap, Waterfall Bend, Canyon Hop, High Dive,
   Comet Run and Cloud Cascade, which grow from 17 to 32 pieces and end in long drops into water.
-  Choosing one starts it with one red Sprint GT; Back keeps the current layout and cars.
-- **Toddler** (Options) hides the Tracks and Garage buttons; remembered between sessions. Layout and
+  Choosing one starts it with one red Sprint GT; closing the picker keeps the current layout and
+  cars.
+- **Toddler** (menu) hides the Tracks and Garage buttons; remembered between sessions. Layout and
   fleet are saved locally.
 - After 15 s idle the camera follows a car with framing chosen by its motion (fast, falling, sinking)
-  and hides the controls; any tap brings them back. Manual orbit and zoom can be enabled in Options.
+  and hides the controls; any tap brings them back. Manual orbit and zoom can be enabled in the menu.
 
 ## Simulation
 
@@ -68,12 +78,14 @@ Mashini is a die-cast toy car sandbox on a maple tabletop, built in Rust for the
 
 - `cargo test --release --offline`: simulation and route tests.
 - Engine render checks with play scripts: `starhermit . --render-check --guest --script tests/<name>.play`
-  for `workshop`, `route`, `camera`, `starters` and `toddler`.
+  for `workshop`, `route`, `camera`, `starters`, `toddler` and `menu` (phone-sized: the ⋯ hold,
+  short tap, dialog backdrops and Escape).
 
 ## Known gaps
 
 - Shadows at the bucket floor are not verified on a GPU (headless checks run on a software renderer).
-- No game-side Sound, Language or frame-rate options beyond what the engine's own Options provides.
+- No game-side Sound, Language or frame-rate options beyond the menu's Music toggle and what the
+  engine's own Options (menu → Settings) provides.
 
 Browser rendering uses the engine's asynchronous pipeline creation so newly encountered materials do not stall the page. Native play retains the engine's synchronous pipeline behavior.
 

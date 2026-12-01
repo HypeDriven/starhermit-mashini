@@ -1,0 +1,42 @@
+# viewport 390x844@2
+# The ⋯ button (top right) opens the menu only when held; tapping beside a dialog's card closes it.
+frames 4
+expect Tracks
+# A short tap does nothing.
+touch 359 31
+frames 60
+expect Tracks
+# Sliding off before the hold completes does nothing.
+swipe 359 31 200 300 50
+frames 20
+expect Tracks
+# Holding it opens the menu.
+swipe 359 31 359 31 50
+frames 5
+expect =Menu
+expect Toddler: off
+save menu
+# A tap on the card but on no button keeps it open.
+touch =Menu
+frames 5
+expect Reset track
+# The track picker: beside its card goes back to the menu.
+touch Reset track
+frames 3
+expect Choose a track
+save picker
+touch 1% 50%
+frames 3
+expect Reset track
+# Beside the menu's card: back to play.
+touch 50% 97%
+frames 3
+expect Tracks
+# Escape opens and closes the menu at once.
+key Escape 2
+frames 2
+expect Toddler: off
+key Escape 2
+frames 2
+expect Tracks
+save play
