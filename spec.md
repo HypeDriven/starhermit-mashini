@@ -46,6 +46,17 @@ Mashini is a die-cast toy car sandbox on a maple tabletop, built in Rust for the
   Fresnel reflection) where screen effects are available, over a baked Alembic wave surface with
   impact-placed waves; lower levels use a translucent surface.
 - Tone mapping is Khronos PBR Neutral at exposure 0.92 with a light S-curve grade and vignette.
+- At the two lowest graphics levels (quantum and atomic), chosen when the studio is built, Mashini
+  renders lite: built-in standard materials instead of clear-coated physical paint, glass, basins and
+  drops, no shader-material rims, no environment lighting (a brighter hemisphere light and metalness
+  0 instead), no sky dome or clouds (the plain background shows), no grade or
+  anti-aliasing pass, and no `WaterMaterial`; each bucket has an opaque basin under one tinted 42 %
+  translucent water surface without the side layer, portals emit no sparkle particles, and the fixed track parts are merged into one
+  mesh per material whenever the track is built. Dev builds read a `dev` launch parameter of
+  `~`-separated tokens (`lite`, `unlit`, `noenv`, `nosky`, `noclouds`, `nograde`, `noaa`, `nopaint`,
+  `noglass`, `norim`, `nowaterfx`, `nowater`, `nobuckets`, `nomerge`) that switch rendering features
+  off (and `sparkle`, which keeps portal sparkles in lite) for GPU-cost A/B measurements; `simhash` logs a hash of the cars' poses each simulated second
+  to show two builds step identical physics.
 
 ## Platform
 

@@ -14,3 +14,4 @@ engine.entry=mashini.wasm
 engine.capabilities=storage
 engine.ray_tracing=auto
 engine.limits.meshes=4096
+engine.param.dev=

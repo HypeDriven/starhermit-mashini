@@ -1,0 +1,7 @@
+# CPU bench: guest (game) vs paint time while cars run the route (dev-only).
+frames 4
+expect Options
+frames 120
+measure start
+frames 360
+measure stop

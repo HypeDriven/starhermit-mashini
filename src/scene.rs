@@ -2,7 +2,7 @@ use crate::physics::{
     Bucket, CLEATS, Car, LIFT_FLIGHT_HEIGHT, LIFT_INSET, LIFT_PULLEY_RADIUS, LIFT_SPEED, Segment,
     World, cleat,
 };
-use starhermit_guest::{Handle as H, json::Json, new, read_file};
+use starhermit_guest::{Handle as H, Transform, json::Json, new, read_file};
 use std::collections::HashMap;
 pub fn href(h: H) -> String {
     format!(r#"{{"$h":{}}}"#, h.0)
@@ -13,12 +13,22 @@ pub fn group(parent: H) -> H {
     h
 }
 pub fn mat(color: u32, metal: f32, rough: f32) -> H {
-    new(
-        "MeshStandardMaterial",
-        &format!(
-            r#"[{{"color":{color},"roughness":{rough},"metalness":{metal},"side":"double"}}]"#
-        ),
-    )
+    if crate::dev::on("unlit") {
+        return new(
+            "MeshBasicMaterial",
+            &format!(r#"[{{"color":{color},"side":"double"}}]"#),
+        );
+    }
+    // Without environment lighting a metal has little to reflect: lite renders it as paint
+    // (metalness exactly 0 keeps the engine's standard program, never the physical one).
+    let metal = if crate::quality::lite() {
+        0.
+    } else {
+        metal
+    };
+    crate::dev::lit(&format!(
+        r#"[{{"color":{color},"roughness":{rough},"metalness":{metal},"side":"double"}}]"#
+    ))
 }
 pub fn mesh(parent: H, geo: H, material: H) -> H {
     let m = new("Mesh", &Json::args().handle(geo).handle(material).finish());
@@ -27,12 +37,63 @@ pub fn mesh(parent: H, geo: H, material: H) -> H {
     m.set("receiveShadow", "true");
     m
 }
+/// Material arguments (`[{...}]`, flat values) without the given keys.
+fn without(args: &str, keys: &[&str]) -> String {
+    let inner = args.trim_start_matches("[{").trim_end_matches("}]");
+    let kept: Vec<&str> = inner
+        .split(',')
+        .filter(|kv| !keys.iter().any(|k| kv.starts_with(&format!(r#""{k}":"#))))
+        .collect();
+    format!("[{{{}}}]", kept.join(","))
+}
+const PHYSICAL_ONLY: [&str; 7] = [
+    "clearcoat",
+    "clearcoatRoughness",
+    "ior",
+    "thickness",
+    "attenuationColor",
+    "attenuationDistance",
+    "transmission",
+];
+/// A physical finish; standard without the physical-only keys in lite or with the dev
+/// `token`, basic with `unlit`.
+fn finish(args: &str, token: &str) -> H {
+    if crate::dev::on("unlit") {
+        let mut keys = PHYSICAL_ONLY.to_vec();
+        keys.extend(["roughness", "metalness"]);
+        return new("MeshBasicMaterial", &without(args, &keys));
+    }
+    if crate::quality::lite() {
+        let mut keys = PHYSICAL_ONLY.to_vec();
+        keys.push("metalness");
+        if crate::dev::on("opaque") {
+            // Overdraw A/B: glass is also single-sided.
+            keys.push("side");
+        }
+        return crate::dev::lit(&without(args, &keys));
+    }
+    if crate::dev::on(token) {
+        return crate::dev::lit(&without(args, &PHYSICAL_ONLY));
+    }
+    new("MeshPhysicalMaterial", args)
+}
 fn geom(pos: &[f32], ix: &[u16]) -> H {
     let g = new("BufferGeometry", "");
     g.set_attribute("position", 3, pos, false);
     g.set_index(ix);
     g.call("computeVertexNormals", "");
     g
+}
+const SKY_WARMUP: u32 = 8;
+/// A flywheel spoke's size.
+const SPOKE: [f32; 3] = [0.54, 0.024, 0.074];
+/// A rotation about y (three.js `rotation.y`), as a quaternion.
+fn yaw(angle: f32) -> [f32; 4] {
+    [0., (angle * 0.5).sin(), 0., (angle * 0.5).cos()]
+}
+/// A rotation about z (three.js `rotation.z`), as a quaternion.
+fn roll(angle: f32) -> [f32; 4] {
+    [0., 0., (angle * 0.5).sin(), (angle * 0.5).cos()]
 }
 const PAINT: [u32; 5] = [0xc43b26, 0x1e847f, 0xf3ba47, 0x668ac1, 0xaa5880];
 pub const NAMES: [&str; 3] = ["Sprint GT", "Vista Wagon", "Orchard Pickup"];
@@ -79,9 +140,8 @@ pub struct Studio {
     pub track: H,
     pub camera: H,
     sky: H,
-    weather: H,
-    clouds: H,
-    cloud_inputs: String,
+    /// The weather, its volumetric clouds and their update arguments (none in lite).
+    clouds: Option<(H, H, String)>,
     pub car_assets: HashMap<(u8, u32), Vec<(usize, usize, H)>>,
     pub mats: Vec<H>,
     cube: H,
@@ -114,13 +174,22 @@ pub struct Studio {
     rail: H,
     track_geo: Vec<H>,
     track_nodes: Vec<H>,
+    /// While the track is built: its fixed meshes (nothing moves, hides, re-materials or picks
+    /// them), with their material and the geometry the mesh owns, if any.
+    still: Vec<(H, H, Option<H>)>,
     pub level: u32,
-    flights: Vec<(H, Segment, usize)>,
-    pulleys: Vec<H>,
-
-    flywheels: Vec<(H, f32, usize)>,
-    drums: Vec<(H, usize)>,
-    levers: Vec<(H, Segment)>,
+    /// Lift pusher bars: their segment, index and fixed heading.
+    flights: Vec<(H, Segment, usize, [f32; 4])>,
+    pulleys: Vec<(H, [f32; 3])>,
+    /// Flywheel spokes: side, motor, position and spin angle.
+    flywheels: Vec<(H, f32, usize, [f32; 3], f32)>,
+    /// Roller drums: motor and spin angle.
+    drums: Vec<(H, usize, f32)>,
+    levers: Vec<(H, Segment, [f32; 3])>,
+    /// This frame's object transforms, sent to the engine in one call by `flush`.
+    batch: Vec<Transform>,
+    /// Sky updates left while the sky is off (lite): it needs a few to settle hidden.
+    sky_warmup: u32,
     pub socket: H,
     /// Teleport sparkles: engine particles, depth-tested against the scene.
     pub portal_fx: H,
@@ -133,6 +202,8 @@ pub struct Studio {
 }
 impl Studio {
     pub fn new(level: u32) -> Self {
+        crate::quality::set_level(level);
+        let lite = crate::quality::lite();
         let world = group(H::SCENE);
         let camera = new("PerspectiveCamera", "[37,1,0.05,400]");
         H::RENDERER.set_handle("camera", camera);
@@ -146,7 +217,9 @@ impl Studio {
         H::RENDERER.set_f64("toneMapping", 7.);
         H::RENDERER.set_f64("toneMappingExposure", 0.92);
         H::SCENE.set_f64("environmentIntensity", 0.38);
-        H::RENDERER.set("grade",r#"{"space":"display","contrastCurve":"s","contrast":0.12,"saturation":0.98,"vignette":{"amount":0.19,"inner":0.4,"outer":0.96,"scale":[1,1]}}"#);
+        if !lite && !crate::dev::on("nograde") {
+            H::RENDERER.set("grade",r#"{"space":"display","contrastCurve":"s","contrast":0.12,"saturation":0.98,"vignette":{"amount":0.19,"inner":0.4,"outer":0.96,"scale":[1,1]}}"#);
+        }
         let sun = new("DirectionalLight", "[16770007,2.0]");
         sun.set_position(-13., 24., 12.);
         H::SCENE.add(sun);
@@ -167,34 +240,47 @@ impl Studio {
             2048
         };
         sun.call("shadow.mapSize.set", &format!("[{sz},{sz}]"));
-        H::SCENE.add(new("HemisphereLight", "[16774372,11245434,0.81]"));
-        let room = new("RoomEnvironment", &format!("[{}]", href(H::RENDERER)));
-        let pm = new("PMREMGenerator", &format!("[{}]", href(H::RENDERER)));
-        let target = pm.call_handle("fromScene", &format!("[{},0.04]", href(room)));
-        H::SCENE.set_handle("environment", target.get_handle("texture"));
+        // Lite has no environment lighting: a brighter sky light keeps the shade side readable.
+        H::SCENE.add(new(
+            "HemisphereLight",
+            if lite {
+                "[16774372,11245434,1.2]"
+            } else {
+                "[16774372,11245434,0.81]"
+            },
+        ));
+        if !lite && !crate::dev::on("noenv") {
+            let room = new("RoomEnvironment", &format!("[{}]", href(H::RENDERER)));
+            let pm = new("PMREMGenerator", &format!("[{}]", href(H::RENDERER)));
+            let target = pm.call_handle("fromScene", &format!("[{},0.04]", href(room)));
+            H::SCENE.set_handle("environment", target.get_handle("texture"));
+        }
         let sky = starhermit_guest::module_new(
             "starhermit:sky",
             "SkyAtmosphere",
             r#"[{"day":172,"hours":10,"intensity":9,"environment":false,"moon":false,"milkyWay":false,"turbidity":0.78}]"#,
         );
         H::SCENE.add(sky);
-        let weather = starhermit_guest::module_new(
-            "starhermit:weather",
-            "WeatherState",
-            r#"[{"coverage":0.37,"cloudType":0.98,"base":650,"thickness":1800,"density":1.12,"cirrus":0.04,"windSpeed":5}]"#,
-        );
-        let clouds = starhermit_guest::module_new(
-            "starhermit:weather",
-            "VolumetricClouds",
-            &format!(r#"[{},"full"]"#, href(sky)),
-        );
-        // The fair-weather parameters stay fixed while WeatherState advances their wind offset.
-        let cloud_inputs = Json::args()
-            .handle(weather)
-            .handle(weather.get_handle("current"))
-            .handle(camera)
-            .v4(0., 1., 0., 0.)
-            .finish();
+        let clouds = (!lite && !crate::dev::on("noclouds")).then(|| {
+            let weather = starhermit_guest::module_new(
+                "starhermit:weather",
+                "WeatherState",
+                r#"[{"coverage":0.37,"cloudType":0.98,"base":650,"thickness":1800,"density":1.12,"cirrus":0.04,"windSpeed":5}]"#,
+            );
+            let clouds = starhermit_guest::module_new(
+                "starhermit:weather",
+                "VolumetricClouds",
+                &format!(r#"[{},"full"]"#, href(sky)),
+            );
+            // The fair-weather parameters stay fixed while WeatherState advances their wind offset.
+            let inputs = Json::args()
+                .handle(weather)
+                .handle(weather.get_handle("current"))
+                .handle(camera)
+                .v4(0., 1., 0., 0.)
+                .finish();
+            (weather, clouds, inputs)
+        });
         let mut mats = vec![];
         for (color, m, r) in [
             (0xcc503e, 0.65, 0.22),
@@ -209,9 +295,11 @@ impl Studio {
         ] {
             mats.push(mat(color, m, r))
         }
-        mats[3].set("transparent", "true");
-        mats[3].set_f64("opacity", 0.40);
-        mats[3].set("depthWrite", "false");
+        if !crate::dev::on("opaque") {
+            mats[3].set("transparent", "true");
+            mats[3].set_f64("opacity", 0.40);
+            mats[3].set("depthWrite", "false");
+        }
         let wood = mat(0xf4dbba, 0., 0.49);
         let tex = new("TextureLoader", "")
             .call_handle("load", &format!(r#"["assets/maple-{}.jpg"]"#, level));
@@ -225,55 +313,77 @@ impl Studio {
             track: group(world),
             camera,
             sky,
-            weather,
             clouds,
-            cloud_inputs,
             car_assets: HashMap::new(),
             mats,
             cube: new("BoxGeometry", "[1,1,1]"),
             cylinder: new("CylinderGeometry", &format!("[1,1,1,{}]", 12 + level * 4)),
-            water: new(
-                "MeshPhysicalMaterial",
-                r#"[{"color":15728124,"metalness":0,"roughness":0.055,"ior":1.333,"thickness":0.85,"attenuationColor":10346714,"attenuationDistance":3.8}]"#,
-            ),
+            // Lite water is tinted: without the environment's reflections the clear finish reads as haze.
+            water: if lite {
+                finish(
+                    r#"[{"color":7321800,"metalness":0,"roughness":0.12,"transparent":true,"opacity":0.42,"depthWrite":false}]"#,
+                    "lite",
+                )
+            } else {
+                finish(
+                    r#"[{"color":15728124,"metalness":0,"roughness":0.055,"ior":1.333,"thickness":0.85,"attenuationColor":10346714,"attenuationDistance":3.8}]"#,
+                    "lite",
+                )
+            },
             bucket_optics: vec![],
-            rim_glass: new(
-                "ShaderMaterial",
-                &Json::args()
-                    .object()
-                    .key("fragmentShader")
-                    .str(include_str!("glass_rim.wgsl"))
-                    .key("transparent")
-                    .bool(true)
-                    .key("depthWrite")
-                    .bool(false)
-                    .end()
-                    .finish(),
-            ),
-            glass: new(
-                "MeshPhysicalMaterial",
+            rim_glass: if lite || crate::dev::on("norim") || crate::dev::on("unlit") {
+                H::NONE
+            } else {
+                new(
+                    "ShaderMaterial",
+                    &Json::args()
+                        .object()
+                        .key("fragmentShader")
+                        .str(include_str!("glass_rim.wgsl"))
+                        .key("transparent")
+                        .bool(true)
+                        .key("depthWrite")
+                        .bool(false)
+                        .end()
+                        .finish(),
+                )
+            },
+            glass: finish(
                 r#"[{"color":13823985,"roughness":0.075,"metalness":0.04,"ior":1.52,"clearcoat":1,"transparent":true,"opacity":0.20,"side":"double","depthWrite":false}]"#,
+                "noglass",
             ),
-            water_side: new(
-                "MeshStandardMaterial",
-                r#"[{"color":5297120,"roughness":0.17,"transparent":true,"opacity":0.14,"side":"double","depthWrite":false}]"#,
-            ),
+            water_side: if crate::dev::on("unlit") {
+                new(
+                    "MeshBasicMaterial",
+                    r#"[{"color":5297120,"transparent":true,"opacity":0.14,"side":"double","depthWrite":false}]"#,
+                )
+            } else {
+                new(
+                    "MeshStandardMaterial",
+                    r#"[{"color":5297120,"roughness":0.17,"transparent":true,"opacity":0.14,"side":"double","depthWrite":false}]"#,
+                )
+            },
             open_cylinder: new("CylinderGeometry", "[1,1,1,48,1,true]"),
-            basin: new(
-                "MeshPhysicalMaterial",
-                r#"[{"color":10870472,"roughness":0.1,"clearcoat":1,"transparent":true,"opacity":0.55,"depthWrite":false}]"#,
-            ),
-            bubble_finish: new(
-                "MeshPhysicalMaterial",
+            // The lite basin is opaque: the water above it is the bucket's one translucent layer.
+            basin: if lite {
+                finish(r#"[{"color":10870472,"roughness":0.1}]"#, "lite")
+            } else {
+                finish(
+                    r#"[{"color":10870472,"roughness":0.1,"clearcoat":1,"transparent":true,"opacity":0.55,"depthWrite":false}]"#,
+                    "noglass",
+                )
+            },
+            bubble_finish: finish(
                 r#"[{"color":14482424,"roughness":0.045,"metalness":0.30,"clearcoat":1}]"#,
+                "lite",
             ),
             bubble_nodes: vec![],
             visible_bubbles: 0,
             floor_ring: new("TorusGeometry", "[1,0.012,6,64]"),
             bead: new("SphereGeometry", "[1,8,6]"),
-            bead_finish: new(
-                "MeshPhysicalMaterial",
+            bead_finish: finish(
                 r#"[{"color":12840429,"roughness":0.06,"ior":1.333,"transparent":true,"opacity":0.72,"depthWrite":false}]"#,
+                "lite",
             ),
             spray: vec![],
             visible_drops: 0,
@@ -291,14 +401,18 @@ impl Studio {
             level,
             track_geo: vec![],
             track_nodes: vec![],
+            still: vec![],
             flights: vec![],
             pulleys: vec![],
-
             flywheels: vec![],
             drums: vec![],
             levers: vec![],
+            batch: vec![],
+            sky_warmup: SKY_WARMUP,
             socket: H::NONE,
-            portal_fx: {
+            portal_fx: if crate::quality::lite() && !crate::dev::on("sparkle") {
+                H::NONE
+            } else {
                 let sparkle = new(
                     "PointsMaterial",
                     r#"[{"size":0.42,"sizeAttenuation":true,"transparent":true,"depthWrite":false,"blending":2}]"#,
@@ -329,6 +443,82 @@ impl Studio {
         let h = mesh(p, g, m);
         h.set_trs(xyz, [0., 0., 0., 1.], scale);
         h
+    }
+    /// A fixed track mesh: lite merges it with the others of its material once the track is built.
+    fn still(&mut self, h: H, material: H, owned: Option<H>) {
+        self.still.push((h, material, owned));
+    }
+    /// Lite: the fixed track meshes become one mesh per material, their world transforms baked
+    /// in (the track is rebuilt and merged again whenever an edit commits). Saves draw calls on
+    /// weak GPUs. Other levels, and `nomerge`, keep them as they are.
+    fn settle(&mut self) {
+        let parts = std::mem::take(&mut self.still);
+        if !crate::quality::lite() || crate::dev::on("nomerge") || parts.is_empty() {
+            self.track_nodes.extend(parts.iter().map(|p| p.0));
+            return;
+        }
+        self.track.call("updateMatrixWorld", "[true]");
+        let mut materials: Vec<(H, Vec<usize>)> = vec![];
+        for (i, &(_, m, _)) in parts.iter().enumerate() {
+            match materials.iter_mut().find(|(k, _)| *k == m) {
+                Some((_, list)) => list.push(i),
+                None => materials.push((m, vec![i])),
+            }
+        }
+        let mut merged = 0;
+        for (material, list) in &materials {
+            // Same attributes for all: the built-in shapes are indexed and carry uvs, the track's
+            // own geometries do not (the textured wood parts are all built-in shapes).
+            let drop_uv = list.iter().any(|&i| parts[i].2.is_some());
+            let geometries: Vec<H> = list
+                .iter()
+                .map(|&i| {
+                    let h = parts[i].0;
+                    let g = h.call_handle("geometry.toNonIndexed", "");
+                    if drop_uv {
+                        g.call("deleteAttribute", r#"["uv"]"#);
+                    }
+                    let world = h.get_handle("matrixWorld");
+                    g.call("applyMatrix4", &Json::args().handle(world).finish());
+                    world.release();
+                    g
+                })
+                .collect();
+            let args = geometries
+                .iter()
+                .fold(Json::args().array(), |l, &g| l.handle(g));
+            let out = starhermit_guest::module_call("starhermit:scene", "mergeGeometries", &args.finish())
+                .handle();
+            for g in geometries {
+                g.call("dispose", "");
+                g.release();
+            }
+            if out == H::NONE {
+                starhermit_guest::log(
+                    starhermit_guest::Level::Warn,
+                    &format!("track: material {} not merged", material.0),
+                );
+                self.track_nodes.extend(list.iter().map(|&i| parts[i].0));
+                continue;
+            }
+            self.track_geo.push(out);
+            self.track_nodes.push(mesh(self.track, out, *material));
+            merged += 1;
+            for &i in list {
+                let (h, _, owned) = parts[i];
+                if let Some(g) = owned {
+                    self.track_geo.retain(|&x| x != g);
+                    g.call("dispose", "");
+                    g.release();
+                }
+                h.call("removeFromParent", "");
+                h.release();
+            }
+        }
+        starhermit_guest::log(
+            starhermit_guest::Level::Debug,
+            &format!("track: {} meshes merged into {merged}", parts.len()),
+        );
     }
     fn scenery(&self) {
         self.shape(
@@ -399,8 +589,16 @@ impl Studio {
             material.release();
         }
         let screen_effects = H::RENDERER.get("capabilities.screenEffects");
+        let refraction = screen_effects.as_str() == Some("full")
+            && !crate::quality::lite()
+            && !crate::dev::on("nowaterfx")
+            && !crate::dev::on("unlit");
+        let walls = !crate::dev::on("nobuckets");
+        let water = !crate::dev::on("nowater");
+        // Lite water is the surface alone, without the second translucent layer down the sides.
+        let sides = water && !crate::quality::lite();
         for b in items {
-            let (top_water, side_water) = if screen_effects.as_str() == Some("full") {
+            let (top_water, side_water) = if refraction {
                 let material = self.engine_water();
                 self.bucket_optics.push(material);
                 (material, material)
@@ -430,51 +628,62 @@ impl Studio {
                 }
             }
             let g = geom(&vs, &ix);
-            let wall = mesh(self.bucket_group, g, self.glass);
-            wall.set("castShadow", "false");
-            wall.set_f64("renderOrder", 3.);
-            self.bucket_nodes.push(wall);
-            let side = self.shape(
-                self.bucket_group,
-                self.open_cylinder,
-                side_water,
-                [b.x, b.surface() * 0.5, b.z],
-                [b.radius - 0.06, b.surface(), b.radius - 0.06],
-            );
-            side.set("castShadow", "false");
-            side.set_f64("renderOrder", 2.);
-            self.bucket_nodes.push(side);
-            g.release();
-            let floor = self.shape(
-                self.bucket_group,
-                self.cylinder,
-                self.basin,
-                [b.x, 0.04, b.z],
-                [b.radius - 0.05, 0.07, b.radius - 0.05],
-            );
-            // The clear floor must not shadow the table under it, or a sunk car's shadow is lost.
-            floor.set("castShadow", "false");
-            self.bucket_nodes.push(floor);
-            // The moulded ribs on the basin floor make refraction visible through still water.
-            for (fraction, y) in [(0.52, 0.081), (0.88, 0.081), (1., b.rim()), (1., 0.09)] {
-                let r = b.radius * fraction;
-                let ring = self.shape(
+            if walls {
+                let wall = mesh(self.bucket_group, g, self.glass);
+                wall.set("castShadow", "false");
+                wall.set_f64("renderOrder", 3.);
+                self.bucket_nodes.push(wall);
+            }
+            if sides {
+                let side = self.shape(
                     self.bucket_group,
-                    self.floor_ring,
-                    if fraction == 1. {
-                        self.rim_glass
-                    } else {
-                        self.basin
-                    },
-                    [b.x, y, b.z],
-                    [r, r, r],
+                    self.open_cylinder,
+                    side_water,
+                    [b.x, b.surface() * 0.5, b.z],
+                    [b.radius - 0.06, b.surface(), b.radius - 0.06],
                 );
-                ring.set("castShadow", "false");
-                if fraction == 1. {
-                    ring.set_f64("renderOrder", 4.);
+                side.set("castShadow", "false");
+                side.set_f64("renderOrder", 2.);
+                self.bucket_nodes.push(side);
+            }
+            g.release();
+            if walls {
+                let floor = self.shape(
+                    self.bucket_group,
+                    self.cylinder,
+                    self.basin,
+                    [b.x, 0.04, b.z],
+                    [b.radius - 0.05, 0.07, b.radius - 0.05],
+                );
+                // The clear floor must not shadow the table under it, or a sunk car's shadow is lost.
+                floor.set("castShadow", "false");
+                self.bucket_nodes.push(floor);
+                // The moulded ribs on the basin floor make refraction visible through still water.
+                for (fraction, y) in [(0.52, 0.081), (0.88, 0.081), (1., b.rim()), (1., 0.09)] {
+                    let r = b.radius * fraction;
+                    let ring = self.shape(
+                        self.bucket_group,
+                        self.floor_ring,
+                        if fraction == 1. && self.rim_glass != H::NONE {
+                            self.rim_glass
+                        } else if fraction == 1. {
+                            self.glass
+                        } else {
+                            self.basin
+                        },
+                        [b.x, y, b.z],
+                        [r, r, r],
+                    );
+                    ring.set("castShadow", "false");
+                    if fraction == 1. {
+                        ring.set_f64("renderOrder", 4.);
+                    }
+                    ring.set_f64("rotation.x", std::f64::consts::FRAC_PI_2);
+                    self.bucket_nodes.push(ring);
                 }
-                ring.set_f64("rotation.x", std::f64::consts::FRAC_PI_2);
-                self.bucket_nodes.push(ring);
+            }
+            if !water {
+                continue;
             }
             if let Some(w) = &self.water_source {
                 let mut positions: Vec<f32> = w.positions.iter().flatten().copied().collect();
@@ -520,10 +729,12 @@ impl Studio {
                 self.bubble_nodes.push(node);
             }
             let node = self.bubble_nodes[used];
-            if used >= self.visible_bubbles {
-                node.set_visible(true);
-            }
-            node.set_trs(b.position, [0., 0., 0., 1.], [b.radius; 3]);
+            let t = Transform::new(node, b.position, [0., 0., 0., 1.], [b.radius; 3]);
+            self.batch.push(if used >= self.visible_bubbles {
+                t.with_visible(true)
+            } else {
+                t
+            });
             used += 1;
         }
         for node in self
@@ -595,15 +806,18 @@ impl Studio {
                         self.spray.push(drop);
                     }
                     let drop = self.spray[used];
-                    if used >= self.visible_drops {
-                        drop.set_visible(true);
-                    }
                     let r = (0.027 + 0.025 * jitter) * hit.strength.sqrt();
-                    drop.set_trs(
+                    let t = Transform::new(
+                        drop,
                         [b.x + x, b.surface() + y, b.z + z],
                         [0., 0., 0., 1.],
                         [r, r * (1. + 0.16 * (up - 9.81 * t).abs()), r],
                     );
+                    self.batch.push(if used >= self.visible_drops {
+                        t.with_visible(true)
+                    } else {
+                        t
+                    });
                     used += 1;
                 }
             }
@@ -675,17 +889,17 @@ impl Studio {
                 [span * 0.5, -radius, side * 0.98],
                 [span, 0.18, 0.14],
             );
-            self.track_nodes.push(rail);
+            self.still(rail, self.green, None);
         }
         let belt = geom(&vertices, &indices);
         self.track_geo.push(belt);
-        self.track_nodes.push(mesh(frame, belt, self.shadow));
+        self.still(mesh(frame, belt, self.shadow), self.shadow, Some(belt));
 
         for x in [LIFT_INSET, span - LIFT_INSET] {
             let hub = group(frame);
             hub.set_position(x, -radius, 0.);
             self.track_nodes.push(hub);
-            self.pulleys.push(hub);
+            self.pulleys.push((hub, [x, -radius, 0.]));
             let axle = self.shape(
                 hub,
                 self.cylinder,
@@ -726,7 +940,7 @@ impl Studio {
             [0.25, 0.46, 0.25],
         );
         drive.set_f64("rotation.x", std::f64::consts::FRAC_PI_2);
-        self.track_nodes.push(drive);
+        self.still(drive, self.green, None);
 
         for i in 0..CLEATS {
             let p = cleat(r, i, 0.);
@@ -734,7 +948,7 @@ impl Studio {
             flight.set_position(p.x, p.y, p.z);
             flight.set_f64("rotation.y", -f64::from(p.a));
             self.track_nodes.push(flight);
-            self.flights.push((flight, *r, i));
+            self.flights.push((flight, *r, i, yaw(-p.a)));
             let pin = self.shape(
                 flight,
                 self.cylinder,
@@ -798,20 +1012,18 @@ impl Studio {
             }
             let g = geom(&verts, &ix);
             self.track_geo.push(g);
-            self.track_nodes.push(mesh(
-                self.track,
-                g,
-                match r.kind {
-                    4 => self.green,
-                    5 => self.red,
-                    6 | 8 => self.green,
-                    7 => self.brass,
-                    _ => self.rail,
-                },
-            ));
+            let deck = match r.kind {
+                4 => self.green,
+                5 => self.red,
+                6 | 8 => self.green,
+                7 => self.brass,
+                _ => self.rail,
+            };
+            self.still(mesh(self.track, g, deck), deck, Some(g));
             let p = r.at(0.05);
             for side in [-0.75, 0.75] {
-                self.track_nodes.push(self.shape(
+                self.still(
+                    self.shape(
                     self.track,
                     self.cylinder,
                     self.wood,
@@ -821,7 +1033,10 @@ impl Studio {
                         p.z + p.a.cos() * side,
                     ],
                     [0.23, p.y - 0.1, 0.23],
-                ));
+                    ),
+                    self.wood,
+                    None,
+                );
             }
             let joint = r.at(0.015);
             for side in [-0.99, 0.99] {
@@ -837,7 +1052,7 @@ impl Studio {
                     [0.24, 0.046, 0.16],
                 );
                 h.set_f64("rotation.y", -joint.a as f64);
-                self.track_nodes.push(h);
+                self.still(h, self.brass, None);
             }
             if r.kind == 6 {
                 let hinge = r.lever(0., 0.);
@@ -848,7 +1063,7 @@ impl Studio {
                     -(hinge.a + if r.launch { -0.41 } else { 0.41 }) as f64,
                 );
                 self.track_nodes.push(arm);
-                self.levers.push((arm, *r));
+                self.levers.push((arm, *r, [hinge.x, hinge.y, hinge.z]));
                 for (geo, material, xyz, size) in [
                     (self.cube, self.brass, [-1.38, 0., 0.], [2.75, 0.56, 0.12]),
                     (
@@ -889,7 +1104,7 @@ impl Studio {
                         mount.set_f64("rotation.y", -q.a as f64);
                         let drum = group(mount);
                         self.track_nodes.push(drum);
-                        self.drums.push((drum, motor_index));
+                        self.drums.push((drum, motor_index, 0.));
                         let tyre = self.shape(
                             drum,
                             self.cylinder,
@@ -912,40 +1127,44 @@ impl Studio {
                             self.track_nodes.push(stripe);
                         }
                         for z in [-1.06, 1.06] {
-                            self.track_nodes.push(self.shape(
+                            let block = self.shape(
                                 mount,
                                 self.cube,
                                 self.red,
                                 [0., 0.05, z],
                                 [0.76, 0.48, 0.34],
-                            ));
+                            );
+                            self.still(block, self.red, None);
                         }
                     }
                 } else {
                     for side in [-1., 1.] {
                         let x = q.x - side * q.a.sin() * 1.03;
                         let z = q.z + side * q.a.cos() * 1.03;
-                        self.track_nodes.push(self.shape(
+                        let part = self.shape(
                             self.track,
                             self.cylinder,
                             self.red,
                             [x, q.y + 0.04, z],
                             [0.57, 0.22, 0.57],
-                        ));
-                        self.track_nodes.push(self.shape(
+                        );
+                        self.still(part, self.red, None);
+                        let part = self.shape(
                             self.track,
                             self.cylinder,
                             self.shadow,
                             [x, q.y + 0.31, z],
                             [0.46, 0.31, 0.46],
-                        ));
-                        self.track_nodes.push(self.shape(
+                        );
+                        self.still(part, self.shadow, None);
+                        let part = self.shape(
                             self.track,
                             self.cylinder,
                             self.brass,
                             [x, q.y + 0.49, z],
                             [0.30, 0.065, 0.30],
-                        ));
+                        );
+                        self.still(part, self.brass, None);
                         let spoke = self.shape(
                             self.track,
                             self.cube,
@@ -954,7 +1173,7 @@ impl Studio {
                             [0.54, 0.024, 0.074],
                         );
                         self.track_nodes.push(spoke);
-                        self.flywheels.push((spoke, side, motor_index));
+                        self.flywheels.push((spoke, side, motor_index, [x, q.y + 0.533, z], 0.));
                     }
                 }
                 motor_index += 1;
@@ -975,33 +1194,37 @@ impl Studio {
         self.socket.set_visible(false);
         let p = road[0].p;
         for side in [-1.22, 1.22] {
-            self.track_nodes.push(self.shape(
+            let post = self.shape(
                 self.track,
                 self.cylinder,
                 self.brass,
                 [p.x, p.y + 1., p.z + side],
                 [0.085, 2., 0.085],
-            ));
+            );
+            self.still(post, self.brass, None);
         }
         for i in 0..8 {
             for j in 0..2 {
-                self.track_nodes.push(self.shape(
+                let check = if (i + j) % 2 == 0 {
+                    self.ivory
+                } else {
+                    self.shadow
+                };
+                let square = self.shape(
                     self.track,
                     self.cube,
-                    if (i + j) % 2 == 0 {
-                        self.ivory
-                    } else {
-                        self.shadow
-                    },
+                    check,
                     [
                         p.x,
                         p.y + 1.84 + j as f32 * 0.30,
                         p.z - 1.06 + i as f32 * 0.30,
                     ],
                     [0.11, 0.30, 0.31],
-                ));
+                );
+                self.still(square, check, None);
             }
         }
+        self.settle();
         for b in buckets {
             xmin = xmin.min(b.x - b.radius);
             xmax = xmax.max(b.x + b.radius);
@@ -1030,12 +1253,14 @@ impl Studio {
         // Cars always move: keep them out of the renderer's cached static shadow casters.
         root.set("movable", "true");
         let nodes = std::array::from_fn(|_| group(root));
-        let finish = new(
-            "MeshPhysicalMaterial",
+        let finish = finish(
             &format!(
-                r#"[{{"color":{},"metalness":0.54,"roughness":0.24,"clearcoat":1,"clearcoatRoughness":0.12,"side":"double"}}]"#,
-                PAINT[paint as usize]
+                r#"[{{"color":{},"metalness":{},"roughness":0.24,"clearcoat":1,"clearcoatRoughness":0.12,"side":"double"}}]"#,
+                PAINT[paint as usize],
+                // Lite paint has no environment to reflect: less metal keeps its colour.
+                if crate::quality::lite() { 0.2 } else { 0.54 }
             ),
+            "nopaint",
         );
         let mut groups = vec![];
         for &(g, m, geo) in chunks.iter() {
@@ -1107,11 +1332,13 @@ fn wheel_center(g: usize) -> [f32; 3] {
     }
 }
 impl Model {
-    pub fn pose(&self, c: &Car, inspect: bool, explode: f32, angle: f32) {
-        self.pose_at(c.p, c.rotation, c.spin, inspect, explode, angle)
+    pub fn pose(&self, batch: &mut Vec<Transform>, c: &Car, inspect: bool, explode: f32, angle: f32) {
+        self.pose_at(batch, c.p, c.rotation, c.spin, inspect, explode, angle)
     }
+    #[allow(clippy::too_many_arguments)]
     pub fn pose_at(
         &self,
+        batch: &mut Vec<Transform>,
         p: crate::physics::Pose,
         rotation: [f32; 4],
         spins: [f32; 4],
@@ -1124,8 +1351,12 @@ impl Model {
         } else {
             rotation
         };
-        self.root
-            .set_trs(if inspect { [0.; 3] } else { [p.x, p.y, p.z] }, q, [1.; 3]);
+        batch.push(Transform::new(
+            self.root,
+            if inspect { [0.; 3] } else { [p.x, p.y, p.z] },
+            q,
+            [1.; 3],
+        ));
         for (g, h) in self.nodes.iter().enumerate() {
             let mut v = wheel_center(g);
             let mut spin = 0.;
@@ -1140,7 +1371,12 @@ impl Model {
                 }
                 _ => (),
             }
-            h.set_trs(v, [0., 0., (spin * 0.5).sin(), (spin * 0.5).cos()], [1.; 3]);
+            batch.push(Transform::new(
+                *h,
+                v,
+                [0., 0., (spin * 0.5).sin(), (spin * 0.5).cos()],
+                [1.; 3],
+            ));
         }
     }
     pub fn discard(self) {
@@ -1154,16 +1390,28 @@ impl Model {
     }
 }
 impl Studio {
-    pub fn sky_frame(&self, dt: f64) {
+    pub fn sky_frame(&mut self, dt: f64) {
+        // Lite keeps the sky off and its clock still (no time scale, no light it drives): once
+        // it has settled hidden, further updates change nothing.
+        if crate::quality::lite() {
+            if self.sky_warmup == 0 {
+                return;
+            }
+            self.sky_warmup -= 1;
+        }
         let args = format!("[{}]", dt.clamp(0., 0.1));
         self.sky.call("update", &args);
-        self.weather.call("advance", &args);
-        self.clouds.call("update", &self.cloud_inputs);
+        if let Some((weather, clouds, inputs)) = &self.clouds {
+            weather.call("advance", &args);
+            clouds.call("update", inputs);
+        }
     }
     fn optics(&self) {
+        let lite = crate::quality::lite();
         self.sky.set(
             "requestedTier",
             match self.level {
+                _ if lite || crate::dev::on("nosky") => r#""off""#,
                 0 => r#""minimal""#,
                 1..=2 => r#""reduced""#,
                 _ => r#""full""#,
@@ -1171,11 +1419,16 @@ impl Studio {
         );
         // The screen-space shader handles capable devices. On reduced hardware
         // keep the cars visible through a translucent surface and glass.
-        self.water.set_f64("transmission", 0.);
-        self.water.set_f64("opacity", 0.24);
-        self.water.set("transparent", "true");
-        self.water.set("depthWrite", "false");
+        if !lite {
+            if !crate::dev::on("unlit") {
+                self.water.set_f64("transmission", 0.);
+            }
+            self.water.set_f64("opacity", 0.24);
+            self.water.set("transparent", "true");
+            self.water.set("depthWrite", "false");
+        }
         let aa = match self.level {
+            _ if lite || crate::dev::on("noaa") => r#""off""#,
             0 => r#""off""#,
             1..=3 => r#""fxaa""#,
             4..=6 => r#""smaa""#,
@@ -1194,34 +1447,54 @@ impl Studio {
             H::RENDERER.set("contactShadows", "null")
         }
     }
+    /// Spins the roller drums and flywheels by one fixed step (drawn by `motion`).
     pub fn motors(&mut self, sim: &World, dt: f32) {
-        for (h, r) in &self.levers {
+        use std::f32::consts::TAU;
+        for (_, i, angle) in &mut self.drums {
+            *angle = (*angle - sim.roller_speed(*i) * dt / 0.28).rem_euclid(TAU);
+        }
+        for (_, side, i, _, angle) in &mut self.flywheels {
+            *angle = (*angle - *side * sim.roller_speed(*i) * dt / 0.46).rem_euclid(TAU);
+        }
+    }
+    /// The moving track parts' transforms for this frame, into the batch.
+    pub fn motion(&mut self, sim: &World) {
+        for (h, r, p) in &self.levers {
             if let Some((_, angle)) = sim.gate_state(r.owner) {
-                h.set_f64("rotation.y", -(r.p.a + angle) as f64);
+                self.batch.push(Transform::new(*h, *p, yaw(-(r.p.a + angle)), [1.; 3]));
             }
         }
-        for (h, i) in &self.drums {
-            h.set_f64(
-                "rotation.z",
-                h.get_f64("rotation.z") - (sim.roller_speed(*i) * dt / 0.28) as f64,
-            );
+        for (h, _, angle) in &self.drums {
+            self.batch.push(Transform::new(*h, [0.; 3], roll(*angle), [1.; 3]));
         }
-        for (h, side, i) in &self.flywheels {
-            let a = h.get_f64("rotation.y") - (*side * sim.roller_speed(*i) * dt / 0.46) as f64;
-            h.set_f64("rotation.y", a);
+        for (h, _, _, p, angle) in &self.flywheels {
+            self.batch.push(Transform::new(*h, *p, yaw(*angle), SPOKE));
         }
-        for hub in &self.pulleys {
-            hub.set_f64(
-                "rotation.z",
-                f64::from(-sim.time * LIFT_SPEED / LIFT_PULLEY_RADIUS),
-            );
+        let pulley = roll(-sim.time * LIFT_SPEED / LIFT_PULLEY_RADIUS);
+        for (h, p) in &self.pulleys {
+            self.batch.push(Transform::new(*h, *p, pulley, [1.; 3]));
         }
-        for (h, r, i) in &self.flights {
+        for (h, r, i, q) in &self.flights {
             let p = cleat(r, *i, sim.time);
-            h.set_position(p.x, p.y, p.z);
+            self.batch.push(Transform::new(*h, [p.x, p.y, p.z], *q, [1.; 3]));
+        }
+    }
+    /// Queues a transform for this frame's `flush`.
+    pub fn place(&mut self, t: Transform) {
+        self.batch.push(t);
+    }
+    pub fn batch(&mut self) -> &mut Vec<Transform> {
+        &mut self.batch
+    }
+    /// Sends the frame's queued transforms to the engine in one call.
+    pub fn flush(&mut self) {
+        if !self.batch.is_empty() {
+            starhermit_guest::transforms(&self.batch);
+            self.batch.clear();
         }
     }
     pub fn change_level(&mut self, level: u32) {
+        self.sky_warmup = SKY_WARMUP;
         self.water_source = load_water(level);
         self.level = level.min(9);
         self.optics();

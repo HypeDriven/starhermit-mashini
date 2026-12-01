@@ -62,6 +62,11 @@ struct Toybox {
     /// engine's interpolation so motion stays smooth whatever the display rate.
     previous: Vec<CarFrame>,
     frame_dt: f64,
+    /// The camera's aspect, last set.
+    aspect: f32,
+    /// The visibility last set for inspection (world, stage and these car roots).
+    shown: Option<bool>,
+    shown_roots: Vec<Handle>,
     portal_seen: Vec<f32>,
     follow_now: Option<(usize, f32)>,
     wake_until: f64,
@@ -117,21 +122,88 @@ fn clip(path: &str) -> Rc<Cell<Handle>> {
     );
     h
 }
-fn d(name: &str, args: String) {
-    module_call("starhermit:draw", name, &args);
+/// The frame's overlay drawing (`starhermit:draw` calls), recorded and handed to the engine
+/// as one `draw.retain` that replays natively while it is the same as last frame's.
+struct Overlay {
+    now: Vec<(&'static str, String)>,
+    shown: Vec<(&'static str, String)>,
+    version: u32,
+    paint: Option<u32>,
+}
+thread_local! {
+    static OVERLAY: std::cell::RefCell<Overlay> = const {
+        std::cell::RefCell::new(Overlay { now: Vec::new(), shown: Vec::new(), version: 0, paint: None })
+    };
+}
+fn d(name: &'static str, args: String) {
+    OVERLAY.with(|o| o.borrow_mut().now.push((name, args)));
+}
+/// Draws the recorded overlay: one host call a frame, and the draw calls themselves only when
+/// it changed.
+fn draw_overlay() {
+    let call = OVERLAY.with(|o| {
+        let mut o = o.borrow_mut();
+        if o.now.is_empty() {
+            o.shown.clear();
+            return None;
+        }
+        if o.now != o.shown {
+            o.version = o.version.wrapping_add(1);
+            let o = &mut *o;
+            std::mem::swap(&mut o.now, &mut o.shown);
+        }
+        o.now.clear();
+        let paint = *o.paint.get_or_insert_with(|| {
+            starhermit_guest::callback(|_| {
+                OVERLAY.with(|o| {
+                    for (name, args) in &o.borrow().shown {
+                        module_call("starhermit:draw", name, args);
+                    }
+                })
+            })
+        });
+        Some(format!(r#"["overlay",{},{{"$cb":{paint}}}]"#, o.version))
+    });
+    if let Some(args) = call {
+        module_call("starhermit:draw", "retain", &args);
+    }
+}
+/// An overlay coordinate to a hundredth of a pixel: much cheaper to print than an `f32`'s
+/// shortest form, which the HUD's text and boxes need dozens of each frame.
+struct N(f32);
+impl std::fmt::Display for N {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        let hundredths = if self.0.is_finite() {
+            (self.0 * 100.).round() as i64
+        } else {
+            0
+        };
+        let (sign, v) = if hundredths < 0 { ("-", -hundredths) } else { ("", hundredths) };
+        match v % 100 {
+            0 => write!(f, "{sign}{}", v / 100),
+            r if r % 10 == 0 => write!(f, "{sign}{}.{}", v / 100, r / 10),
+            r => write!(f, "{sign}{}.{r:02}", v / 100),
+        }
+    }
 }
 fn text(t: &str, x: f32, y: f32, size: f32, col: u32, center: bool, serif: bool) {
     d(
         "text",
         format!(
-            r#"["{t}",{x},{y},{{"size":{size},"color":{col},"weight":700,"align":"{}","font":"{}"}}]"#,
+            r#"["{t}",{},{},{{"size":{},"color":{col},"weight":700,"align":"{}","font":"{}"}}]"#,
+            N(x),
+            N(y),
+            N(size),
             if center { "center" } else { "start" },
             if serif { "serif" } else { "sans-serif" }
         ),
     )
 }
 fn rect(x: f32, y: f32, w: f32, h: f32, r: f32, c: u32) {
-    d("roundRect", format!("[{x},{y},{w},{h},{r},{c}]"))
+    d(
+        "roundRect",
+        format!("[{},{},{},{},{},{c}]", N(x), N(y), N(w), N(h), N(r)),
+    )
 }
 fn garage_card_height(f: &FrameInfo) -> f32 {
     let s = f.scale.max(0.8);
@@ -1088,6 +1160,9 @@ impl Toybox {
         let Some(studio) = self.studio.as_ref() else {
             return;
         };
+        if studio.portal_fx == Handle::NONE {
+            return;
+        }
         self.portal_seen.resize(self.cars.len(), 0.);
         for (c, seen) in self.cars.iter().zip(self.portal_seen.iter_mut()) {
             if c.portal > *seen + 0.01 {
@@ -1500,6 +1575,9 @@ impl Game for Toybox {
             follow_camera: Default::default(),
             previous: vec![],
             frame_dt: 0.,
+            aspect: 0.,
+            shown: None,
+            shown_roots: vec![],
             portal_seen: vec![],
             follow_now: None,
             wake_until: -1.,
@@ -1536,6 +1614,23 @@ impl Game for Toybox {
                     &mut self.buckets,
                     dt as f32 / 2.,
                 );
+            }
+            if crate::dev::on("simhash") {
+                // Each simulated second: a hash of every car's pose, to show a build steps the
+                // same physics as another.
+                let mut h: u64 = 0xcbf29ce484222325;
+                for c in &self.cars {
+                    for v in [c.p.x, c.p.y, c.p.z].iter().chain(&c.rotation).chain(&c.spin) {
+                        h = (h ^ u64::from(v.to_bits())).wrapping_mul(0x100000001b3);
+                    }
+                }
+                let n = (self.sim.time * 120.).round() as u64;
+                if n % 120 == 0 {
+                    starhermit_guest::log(
+                        starhermit_guest::Level::Log,
+                        &format!("simhash t={n} cars={} h={h:016x}", self.cars.len()),
+                    );
+                }
             }
             let sounds = std::mem::take(&mut self.sim.sounds);
             self.bump_delay = (self.bump_delay - dt as f32).max(0.);
@@ -1644,10 +1739,12 @@ impl Game for Toybox {
         }
     }
     fn render(&mut self, interpolation: f64) {
-        let Some(studio) = self.studio.as_ref() else {
+        let inspecting = self.inspecting();
+        let Some(studio) = self.studio.as_mut() else {
             return;
         };
-        if self.inspecting() {
+        if inspecting {
+            studio.flush();
             return;
         }
         let t = interpolation.clamp(0., 1.) as f32;
@@ -1657,7 +1754,7 @@ impl Game for Toybox {
                 Some(before) => before.toward(c, t),
                 None => CarFrame::of(c),
             };
-            m.pose_at(shown.p, shown.rotation, shown.spin, false, 0., 0.);
+            m.pose_at(studio.batch(), shown.p, shown.rotation, shown.spin, false, 0., 0.);
             if self.follow_now.map(|(index, _)| index) == Some(i) {
                 drawn = Some(shown);
             }
@@ -1676,11 +1773,9 @@ impl Game for Toybox {
                 aspect,
                 self.frame_dt as f32,
             );
-            studio
-                .camera
-                .set_position(self.cam[0], self.cam[1], self.cam[2]);
-            studio.camera.call("lookAt", &format!("{:?}", self.target));
+            studio.place(camera_transform(studio.camera, self.cam, self.target));
         }
+        studio.flush();
     }
     fn update(&mut self, dt: f64) {
         let f = FrameInfo::now();
@@ -1729,22 +1824,36 @@ impl Game for Toybox {
         } else {
             self.road[self.kinds.len() - 1].at(1.)
         };
-        studio
-            .socket
-            .set_position(marker.x, marker.y + 0.085, marker.z);
-        studio
-            .socket
-            .set_visible(self.page == Page::Track && self.edit.is_some());
-        studio.world.set_visible(!inspect);
-        studio.stage.set_visible(inspect);
-        for m in &self.models {
-            m.root.set_visible(!inspect);
+        let socket = studio.socket;
+        studio.place(
+            starhermit_guest::Transform::new(
+                socket,
+                [marker.x, marker.y + 0.085, marker.z],
+                [0., 0., 0., 1.],
+                [0.40, 0.10, 0.40],
+            )
+            .with_visible(self.page == Page::Track && self.edit.is_some()),
+        );
+        // Visibility only changes with inspection or a new set of car models.
+        let roots: Vec<Handle> = self.models.iter().map(|m| m.root).collect();
+        if self.shown != Some(inspect) || self.shown_roots != roots {
+            studio.world.set_visible(!inspect);
+            studio.stage.set_visible(inspect);
+            for m in &self.models {
+                m.root.set_visible(!inspect);
+            }
+            self.shown = Some(inspect);
+            self.shown_roots = roots;
         }
+        studio.motion(&self.sim);
         self.frame_dt = dt;
         self.follow_now = None;
         let aspect = f.width as f32 / f.height as f32;
-        studio.camera.set_f64("aspect", aspect as f64);
-        studio.camera.call("updateProjectionMatrix", "");
+        if aspect != self.aspect {
+            studio.camera.set_f64("aspect", aspect as f64);
+            studio.camera.call("updateProjectionMatrix", "");
+            self.aspect = aspect;
+        }
         if inspect {
             self.spread +=
                 (if self.apart { 1. } else { 0. } - self.spread) * (dt as f32 * 6.).min(1.);
@@ -1752,6 +1861,7 @@ impl Game for Toybox {
                 self.angle += dt as f32 * 0.10
             }
             self.preview.as_ref().unwrap().pose(
+                studio.batch(),
                 &self.cars[self.selected],
                 true,
                 self.spread,
@@ -1804,10 +1914,9 @@ impl Game for Toybox {
                 center[2] + azimuth.cos() * d,
             ]
         }
-        studio
-            .camera
-            .set_position(self.cam[0], self.cam[1], self.cam[2]);
-        studio.camera.call("lookAt", &format!("{:?}", self.target));
+        studio.place(camera_transform(studio.camera, self.cam, self.target));
+        // Sent now: events before render may rebuild the track or the cars.
+        studio.flush();
         studio.sky_frame(dt);
         self.portals();
         if follow.is_some() {
@@ -1823,11 +1932,70 @@ impl Game for Toybox {
                 d("circle", format!("[{x},{y},{},{RED}]", 7. * f.scale));
             }
         }
+        if crate::dev::skip_hud({
+            use std::hash::{Hash, Hasher};
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            std::mem::discriminant(&self.page).hash(&mut h);
+            h.finish() as u32
+        }) {
+            OVERLAY.with(|o| o.borrow_mut().now.clear());
+            return;
+        }
         self.callouts(&f);
-        self.hud(&f)
+        self.hud(&f);
+        draw_overlay();
     }
 }
 export_game!(Toybox);
+
+/// The camera at `eye` looking at `target` with y up, as three.js `lookAt` turns a camera.
+fn camera_transform(camera: Handle, eye: [f32; 3], target: [f32; 3]) -> starhermit_guest::Transform {
+    let sub = |a: [f32; 3], b: [f32; 3]| [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+    let cross = |a: [f32; 3], b: [f32; 3]| {
+        [
+            a[1] * b[2] - a[2] * b[1],
+            a[2] * b[0] - a[0] * b[2],
+            a[0] * b[1] - a[1] * b[0],
+        ]
+    };
+    let len2 = |a: [f32; 3]| a[0] * a[0] + a[1] * a[1] + a[2] * a[2];
+    let unit = |a: [f32; 3]| {
+        let l = len2(a).sqrt();
+        [a[0] / l, a[1] / l, a[2] / l]
+    };
+    let up = [0., 1., 0.];
+    let mut z = sub(eye, target);
+    if len2(z) == 0. {
+        z[2] = 1.;
+    }
+    z = unit(z);
+    let mut x = cross(up, z);
+    if len2(x) == 0. {
+        z[2] += 0.0001;
+        z = unit(z);
+        x = cross(up, z);
+    }
+    let x = unit(x);
+    let y = cross(z, x);
+    let (m11, m12, m13) = (x[0], y[0], z[0]);
+    let (m21, m22, m23) = (x[1], y[1], z[1]);
+    let (m31, m32, m33) = (x[2], y[2], z[2]);
+    let trace = m11 + m22 + m33;
+    let q = if trace > 0. {
+        let s = 0.5 / (trace + 1.).sqrt();
+        [(m32 - m23) * s, (m13 - m31) * s, (m21 - m12) * s, 0.25 / s]
+    } else if m11 > m22 && m11 > m33 {
+        let s = 2. * (1. + m11 - m22 - m33).sqrt();
+        [0.25 * s, (m12 + m21) / s, (m13 + m31) / s, (m32 - m23) / s]
+    } else if m22 > m33 {
+        let s = 2. * (1. + m22 - m11 - m33).sqrt();
+        [(m12 + m21) / s, 0.25 * s, (m23 + m32) / s, (m13 - m31) / s]
+    } else {
+        let s = 2. * (1. + m33 - m11 - m22).sqrt();
+        [(m13 + m31) / s, (m23 + m32) / s, 0.25 * s, (m21 - m12) / s]
+    };
+    starhermit_guest::Transform::new(camera, eye, q, [1.; 3])
+}
 
 /// A car's drawn pose at one fixed step.
 #[derive(Clone, Copy)]

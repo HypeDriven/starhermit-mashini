@@ -7,7 +7,10 @@ crate-type=["cdylib","rlib"]
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 starhermit-guest={path="../../sh/starhermit-engine/crates/starhermit-guest"}
 [profile.release]
-opt-level="s"
+# Speed over size: interpreted WebAssembly (devices without native code for it) runs
+# about twice as fast at opt-level 3, and one codegen unit keeps the module smaller than "s".
+opt-level=3
+codegen-units=1
 lto=true
 panic="abort"
 strip=true
