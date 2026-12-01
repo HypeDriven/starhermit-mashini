@@ -36,12 +36,12 @@
     "click.wav": {"sha256": "4b4b78b9113823eb36c2d1a96d3df4aa244d24b5ef4ff20c908fcde594d11899", "size": 6644},
     "cover.jpg": {"sha256": "ff2b83e4dee6a1c7e59f08a9eae2f906d621767a624d12aafeb85916aa7e5e1a", "size": 141301},
     "favicon.png": {"sha256": "73b09eed74770a57058346cbd2ecbe5f4010f4fded16f6f9dccfb937f1bc53fe", "size": 60143},
-    "index.html": {"sha256": "ab87ebebc596ed77714718103c02eb0e85f80e1f72fc4146b484252414b33417", "size": 1773},
-    "mashini.wasm": {"sha256": "9c0ce349e2771a3e4f0afcfebfd1903036d50a4af19948f4bca678008f3724ed", "size": 1577121},
+    "index.html": {"sha256": "d05c3ac1ffe3a7e832c722c60018a056d380bb928b42322194e1e6316db6fb05", "size": 1773},
+    "mashini.wasm": {"sha256": "7d8adcb7896a072b6584d94a289879c477a2bc739ae80376a257bc377c2441e5", "size": 1577121},
     "meadow.opus": {"sha256": "475b99df64976da8e46dc2466ce6134fe0126c947f60cd92ee8c6c8d92c6259e", "size": 184514},
     "sfx/manifest.txt": {"sha256": "3bfab74102387efc0f77aa7fe4036e6505f6ccadc45b475306b6a28b09472918", "size": 459},
-    "spec.md": {"sha256": "411de463bdc3fef5f9457fe87f8a51e0bd6fc1e1d722d14703b55315dbf9bad7", "size": 6470},
-    "starhermit.txt": {"sha256": "6f8e300f6955069a42cd4bbecd9241698d99a7f9d22a06f0d4fc20b045720c87", "size": 627}
+    "spec.md": {"sha256": "bcf1e7dce88a0614b8aed2e5c734bd4f2f00f93f13110dfa8e63b65c4cc18378", "size": 6610},
+    "starhermit.txt": {"sha256": "494f453859ea49fbfe55a48fdd696ced0cffd1ba920243be4b10af2bca913d92", "size": 627}
   },
   "excluded": ["Cargo.lock", "Cargo.toml", "README.md", "package.json", "previews/", "publication.json", "rust-toolchain.toml", "sh-job-out/", "src/", "tests/", "tools/"],
   "format": 1
