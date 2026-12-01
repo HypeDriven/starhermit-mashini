@@ -12,7 +12,7 @@
     "metadataSource": "manual",
     "createdAt": "2026-11-20T15:34:44.200067+00:00",
     "coverArtSource": "manifest",
-    "coverArtUpdatedAt": "2026-12-01T15:20:18.591973+00:00",
+    "coverArtUpdatedAt": "2026-12-01T15:59:18.474315+00:00",
     "submittedByUserId": "2712e04e-461b-4d23-81ae-e40b429128a8",
     "submittedByUsername": "starhermit",
     "hosting": {
@@ -22,7 +22,7 @@
       "pinnedCommitSha": null,
       "deployedCommitSha": null,
       "deployError": null,
-      "deployedAt": "2026-12-01T15:20:18.573567+00:00",
+      "deployedAt": "2026-12-01T15:59:18.473226+00:00",
       "externalLaunchUrl": null,
       "engineVersion": "1.53.0",
       "deployWarning": null
@@ -31,7 +31,7 @@
     "releaseNotesUpdatedAt": "2026-11-20T15:34:44.20049+00:00",
     "serverRuntime": null,
     "bannerArtSource": "manifest",
-    "bannerArtUpdatedAt": "2026-12-01T15:20:18.591973+00:00",
+    "bannerArtUpdatedAt": "2026-12-01T15:59:18.474315+00:00",
     "tags": [
       "Sandbox",
       "Physics",
@@ -43,15 +43,15 @@
     "links": [],
     "isDisabled": false
   },
-  "publishedAt": "2026-12-01T15:20:18.826Z",
-  "sourceCommit": "30159f2959d0c97f48e1f9b560760b00263e0015",
-  "bytesReceived": 13119601,
-  "archiveSha256": "4870e495c8652db76f3684ddbda538f0b7a9ba0c1fc5801f4ce0af2122d7ab39",
+  "publishedAt": "2026-12-01T15:59:18.653Z",
+  "sourceCommit": "4dbbd6beb506ae0067e095ff6f7719563b5b4e21",
+  "bytesReceived": 13130212,
+  "archiveSha256": "1062836f0678d49a021cedf14083fbc68a8e31cbcc24571bd22127c8735c8635",
   "result": {
     "clientPublished": true,
     "serverImageLoaded": false,
     "imageDigest": null,
-    "bytesReceived": 13119601,
+    "bytesReceived": 13130212,
     "mode": "replace",
     "filesRemoved": 0,
     "engineVersion": "1.53.0",
