@@ -2,13 +2,11 @@ frames 4
 tap 65% 94%
 frames 4
 expect Sprint GT
-tap 72% 74%
-frames 2
-expect Orchard Pickup
-tap 64% 85%
+touch Hen Hauler
 frames 3
+expect Hen Hauler
 save garage
-tap 50% 94%
+touch Go!
 frames 10
 expect Tracks
 save tabletop

@@ -1,0 +1,38 @@
+# viewport 390x844@2
+# Stunt arches in the track picker, a shared table's menu entries, and the garage's new models.
+frames 4
+touch Tracks
+frames 3
+expect Stunts
+touch Stunts
+frames 3
+expect Hoop
+expect Flame
+expect Photo
+save stunts-picker
+touch Hoop
+frames 3
+expect Place track
+save hoop-placement
+touch Back
+frames 3
+expect Stunts
+touch Play
+frames 3
+touch Garage
+frames 3
+touch Spoke Bike
+frames 3
+expect Spoke Bike
+save bike
+touch Hen Hauler
+frames 3
+touch Rider
+touch Decal: None
+touch Decal: Stripes
+touch Decal: Star
+frames 6
+expect Decal: Checks
+save hen-rider
+touch Done
+frames 3

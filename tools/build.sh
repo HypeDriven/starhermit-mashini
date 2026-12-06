@@ -2,6 +2,7 @@
 set -eu
 cargo build --release --target wasm32-unknown-unknown --offline
 cp target/wasm32-unknown-unknown/release/mashini.wasm .
-engine=${STARHERMIT:-$HOME/sh/runtime/1.55.0/starhermit-1.55.0-linux-x86_64/starhermit}
+version=$(sed -n 's/^engine.version=//p' starhermit.txt)
+engine=${STARHERMIT:-$HOME/sh/runtime/$version/starhermit-tools-$version-linux-x86_64/starhermit-tools}
 "$engine" package --web .
 "$engine" check .

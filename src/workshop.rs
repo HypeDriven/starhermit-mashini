@@ -1,9 +1,9 @@
 #[path = "scene.rs"]
 mod scene;
 use crate::physics::{
-    BOOST_CODES, BOOSTS, BUCKET_RADIUS, Bucket, BucketDepth, Car, FORK_RIGHT, LAUNCH, LOOP, Pose,
-    SPLASH_RADIUS, START, STARTERS, Segment, World, build_at, nudge, place_track, starter_bucket,
-    switch_code,
+    BOOST_CODES, BOOSTS, BUCKET_RADIUS, Bucket, BucketDepth, Car, FORK_RIGHT, FLAME, GRASS, HOOP, LAUNCH, LOOP, PHOTO,
+    Pose, RINSE, SAND, SPLASH_RADIUS, START, STARTERS, Segment, Surface, World, build_at, nudge,
+    place_track, starter_bucket, switch_code,
 };
 use scene::{Model, NAMES, Studio};
 use starhermit_guest::{
@@ -14,6 +14,7 @@ use std::{cell::Cell, rc::Rc};
 const MAX_CARS: usize = 100;
 const STARTER_CAR: (u8, u8) = (0, 0);
 const CREAM: u32 = 0xfff5df;
+const PAINT_SWATCH: [u32; 5] = [0xc43b26, 0x1e847f, 0xf3ba47, 0x668ac1, 0xaa5880];
 const INK: u32 = 0x183e39;
 const GO: u32 = 0x187047;
 const RED: u32 = 0xbd4934;
@@ -57,6 +58,14 @@ struct Toybox {
     selected: usize,
     kind: u8,
     color: u8,
+    /// The garage's clip-on parts and hood sticker for the next car.
+    parts: u8,
+    sticker: u8,
+    /// Fade (seconds left) of the photo arch's white flash, and the last arch toast.
+    flash: f32,
+    /// Pit rinses each car had last frame, to burst a spray as one begins.
+    rinse_seen: Vec<u32>,
+    toast: Option<(String, f32)>,
     paused: bool,
     idle_camera: crate::camera::IdleCamera,
     follow_camera: crate::camera::FollowCamera,
@@ -256,11 +265,126 @@ fn menu_button(area: [f32; 4], s: f32, progress: Option<f32>) {
         );
     }
 }
+/// Height of one row of model cards (the garage shows two rows of three).
 fn garage_card_height(f: &FrameInfo) -> f32 {
     let s = f.scale.max(0.8);
-    (f.height as f32 * 0.17).clamp(48. * s, 80. * s)
+    (f.height as f32 * 0.085).clamp(40. * s, 56. * s)
 }
+thread_local! {
+    /// The clipboard's text once a shared table was asked for (empty when refused).
+    static SHARED: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
+}
+/// A cursor over a shared table's bytes.
+struct Reader<'a>(&'a [u8], usize);
+impl<'a> Reader<'a> {
+    fn take(&mut self, n: usize) -> Option<&'a [u8]> {
+        let part = self.0.get(self.1..self.1 + n)?;
+        self.1 += n;
+        Some(part)
+    }
+}
+type Table = (Vec<u8>, Vec<Option<Pose>>, Vec<Bucket>, u8);
+fn parse_table(r: &mut Reader) -> Option<Table> {
+    let n = r.take(1)?[0] as usize;
+    let kinds = r.take(n)?.to_vec();
+    if !(1..=36).contains(&n) || kinds.iter().any(|k| *k > PHOTO) {
+        return None;
+    }
+    let mut anchors = vec![None; n];
+    for _ in 0..r.take(1)?[0] {
+        let r = r.take(17)?;
+        let f = |i: usize| f32::from_le_bytes(r[i..i + 4].try_into().unwrap());
+        let p = Pose { x: f(1), y: f(5), z: f(9), a: f(13) };
+        if ![p.x, p.y, p.z, p.a].iter().all(|v| v.is_finite()) {
+            return None;
+        }
+        *anchors.get_mut(r[0] as usize)? = Some(p);
+    }
+    let mut buckets = vec![];
+    for _ in 0..r.take(1)?[0].min(12) {
+        let r = r.take(10)?;
+        let f = |i: usize| f32::from_le_bytes(r[i..i + 4].try_into().unwrap());
+        let (x, z) = (f(0), f(4));
+        if !x.is_finite() || !z.is_finite() {
+            return None;
+        }
+        buckets.push(Bucket {
+            x,
+            z,
+            depth: BucketDepth::from_index(r[8]),
+            radius: match r[9] {
+                2 => crate::physics::STUNT_POOL_RADIUS,
+                1 => SPLASH_RADIUS,
+                _ => BUCKET_RADIUS,
+            },
+            ..Bucket::default()
+        });
+    }
+    let boost = r.take(1)?[0];
+    BOOST_CODES.contains(&boost).then_some((kinds, anchors, buckets, boost))
+}
+
+const TABLE_PREFIX: &str = "mashini-table-1:";
 impl Toybox {
+    /// The layout as text: pieces, their anchors, buckets and the launch boost, in hex.
+    fn table_code(&self) -> String {
+        let mut b = vec![self.kinds.len() as u8];
+        b.extend(&self.kinds);
+        let anchors: Vec<_> = self.anchors.iter().enumerate().filter_map(|(i, p)| p.map(|p| (i, p))).collect();
+        b.push(anchors.len() as u8);
+        for (i, p) in anchors {
+            b.push(i as u8);
+            for f in [p.x, p.y, p.z, p.a] {
+                b.extend(f.to_le_bytes());
+            }
+        }
+        b.push(self.buckets.len() as u8);
+        for k in &self.buckets {
+            b.extend(k.x.to_le_bytes());
+            b.extend(k.z.to_le_bytes());
+            b.push(k.depth as u8);
+            b.push(if k.radius == crate::physics::STUNT_POOL_RADIUS {
+                2
+            } else if k.radius == SPLASH_RADIUS {
+                1
+            } else {
+                0
+            });
+        }
+        b.push(self.launch_boost);
+        let mut out = String::from(TABLE_PREFIX);
+        for byte in b {
+            out.push_str(&format!("{byte:02x}"));
+        }
+        out
+    }
+    /// Replaces the layout with a shared table's; false (nothing changed) when the text is not one.
+    fn load_table(&mut self, code: &str) -> bool {
+        let Some(hex) = code.trim().strip_prefix(TABLE_PREFIX) else {
+            return false;
+        };
+        if hex.len() % 2 != 0 || !hex.is_ascii() {
+            return false;
+        }
+        let Ok(bytes) = (0..hex.len() / 2)
+            .map(|i| u8::from_str_radix(&hex[2 * i..2 * i + 2], 16))
+            .collect::<Result<Vec<u8>, _>>()
+        else {
+            return false;
+        };
+        let mut reader = Reader(&bytes, 0);
+        let Some((kinds, anchors, buckets, boost)) = parse_table(&mut reader) else {
+            return false;
+        };
+        self.remember();
+        self.kinds = kinds;
+        self.anchors = anchors;
+        self.buckets = buckets;
+        self.launch_boost = boost;
+        self.edit = None;
+        self.apply();
+        true
+    }
     fn inspecting(&self) -> bool {
         matches!(self.page, Page::Garage | Page::Parts)
     }
@@ -271,6 +395,9 @@ impl Toybox {
             v.extend([c.model, c.paint])
         }
         storage::set("alpine-v1", &v);
+        // Clip-on parts and hood stickers, a pair per car in fleet order.
+        let styles: Vec<u8> = self.cars.iter().flat_map(|c| [c.parts, c.sticker]).collect();
+        storage::set("car-styles", &styles);
         let mut data = Vec::new();
         for (i, p) in self.anchors.iter().enumerate() {
             if let Some(p) = p {
@@ -328,13 +455,14 @@ impl Toybox {
         self.buckets = crate::physics::starter_buckets(index, &self.road).collect();
         self.sim = World::new(&self.road, &self.buckets);
         (self.kind, self.color) = STARTER_CAR;
+        (self.parts, self.sticker) = (0, 0);
         self.selected = 0;
         self.cars = vec![self.sim.spawn(self.kind, self.color, &self.road)];
         for model in self.models.drain(..) {
             model.discard();
         }
         let studio = self.studio.as_mut().unwrap();
-        self.models.push(studio.car(self.kind, self.color));
+        self.models.push(studio.car(self.kind, self.color, 0, 0));
         studio.road(&self.road, &self.buckets);
         studio.buckets(&self.buckets);
         self.undo.clear();
@@ -396,7 +524,12 @@ impl Toybox {
                 let c = &self.cars[self.selected];
                 (c.model, c.paint)
             };
-            self.preview = Some(self.studio.as_mut().unwrap().car(k, p))
+            let (parts, sticker) = if self.page == Page::Garage {
+                (self.parts, self.sticker)
+            } else {
+                (self.cars[self.selected].parts, self.cars[self.selected].sticker)
+            };
+            self.preview = Some(self.studio.as_mut().unwrap().car(k, p, parts, sticker))
         }
     }
     fn page(&mut self, p: Page) {
@@ -471,6 +604,38 @@ impl Toybox {
             109 => self.starter_page = self.starter_page.saturating_sub(1),
             110 => self.starter_page += 1,
             100..=108 => self.reset_track(usize::from(id - 100)),
+            52 => {
+                let code = self.table_code();
+                starhermit_guest::module_call(
+                    "starhermit:engine",
+                    "clipboard.writeText",
+                    &format!("[\"{code}\"]"),
+                );
+                self.toast = Some(("Table code copied".into(), 2.4));
+            }
+            53 => {
+                starhermit_guest::module_call_async(
+                    "starhermit:engine",
+                    "requestPermission",
+                    r#"["clipboard-read"]"#,
+                    |answer| {
+                        let granted = answer.is_ok_and(|v| v.as_str() == Some("granted"));
+                        if !granted {
+                            SHARED.with(|s| *s.borrow_mut() = Some(String::new()));
+                            return;
+                        }
+                        starhermit_guest::module_call_async(
+                            "starhermit:engine",
+                            "clipboard.readText",
+                            "[]",
+                            |text| {
+                                let text = text.ok().and_then(|v| v.as_str().map(String::from));
+                                SHARED.with(|s| *s.borrow_mut() = Some(text.unwrap_or_default()));
+                            },
+                        );
+                    },
+                );
+            }
             49 => {
                 self.toddler = !self.toddler;
                 storage::set("toddler", &[self.toddler as u8]);
@@ -523,9 +688,19 @@ impl Toybox {
             60..=64 => self.track_family = Some([0, 1, 3, 4, 5][(id - 60) as usize]),
             65 => self.track_family = None,
             66 => self.track_family = Some(FORK_RIGHT),
-            70..=97 => {
-                let code = if id >= 94 { FORK_RIGHT } else { (id - 70) / 4 };
-                let direction = (id - 70) % 4;
+            67 => self.track_family = Some(GRASS),
+            68 => self.track_family = Some(HOOP),
+            70..=97 | 114..=125 | 140..=151 => {
+                let (code, direction) = match id {
+                    140..=143 => (HOOP, id - 140),
+                    144..=147 => (FLAME, id - 144),
+                    148..=151 => (PHOTO, id - 148),
+                    114..=117 => (GRASS, id - 114),
+                    118..=121 => (SAND, id - 118),
+                    122..=125 => (RINSE, id - 122),
+                    94..=97 => (FORK_RIGHT, id - 94),
+                    _ => ((id - 70) / 4, (id - 70) % 4),
+                };
                 if let Some(i) = self.edit {
                     self.remember();
                     let mut pose = self.road[i].p;
@@ -565,8 +740,24 @@ impl Toybox {
                 self.track_family = None;
                 self.new_layout = true;
             }
-            20..=22 => {
+            20..=25 => {
                 self.kind = id - 20;
+                self.preview()
+            }
+            130 => {
+                self.parts ^= crate::physics::SPOILER;
+                self.preview()
+            }
+            131 => {
+                self.parts ^= crate::physics::BIG_WHEELS;
+                self.preview()
+            }
+            132 => {
+                self.parts ^= crate::physics::RIDER;
+                self.preview()
+            }
+            133 => {
+                self.sticker = (self.sticker + 1) % crate::physics::STICKERS;
                 self.preview()
             }
             30..=34 => {
@@ -579,10 +770,19 @@ impl Toybox {
                     self.sim.remove(&old);
                     self.models.remove(0).discard()
                 }
-                self.cars
-                    .push(self.sim.spawn(self.kind, self.color, &self.road));
-                self.models
-                    .push(self.studio.as_mut().unwrap().car(self.kind, self.color));
+                self.cars.push(self.sim.spawn_with(
+                    self.kind,
+                    self.color,
+                    self.parts,
+                    self.sticker,
+                    &self.road,
+                ));
+                self.models.push(self.studio.as_mut().unwrap().car(
+                    self.kind,
+                    self.color,
+                    self.parts,
+                    self.sticker,
+                ));
                 self.selected = self.cars.len() - 1;
                 self.page(Page::Play);
                 self.save()
@@ -606,7 +806,7 @@ impl Toybox {
         );
         self.buttons.push((x, y, w, h, id))
     }
-    fn garage_cards(&mut self, area: [f32; 4], s: f32, paints: bool) {
+    fn garage_cards(&mut self, area: [f32; 4], s: f32, paints: bool, first: u8) {
         let [x, y, width, height] = area;
         let count = if paints { 5 } else { 3 };
         let gap = 5. * s;
@@ -615,7 +815,7 @@ impl Toybox {
             let (model, paint, id) = if paints {
                 (self.kind, i, 30 + i)
             } else {
-                (i, self.color, 20 + i)
+                (first + i, self.color, 20 + first + i)
             };
             let left = x + f32::from(i) * (w + gap);
             let selected = model == self.kind && paint == self.color;
@@ -641,7 +841,13 @@ impl Toybox {
             let ih = iw / 2.;
             let px = left + (w - iw) / 2.;
             let py = y + (height - ih) / 2.;
-            if !self.garage_sheet.get().is_none() {
+            if usize::from(model) >= 3 && !paints {
+                // Models without a picture in the sheet show their name over a paint swatch.
+                rect(left + 6. * s, y + 6. * s, w - 12. * s, height * 0.36, 6. * s, PAINT_SWATCH[self.color as usize]);
+                text(NAMES[model as usize], left + w / 2., y + height * 0.55, (13. * s).min(w * 1.7 / 10.), INK, true, false);
+            } else if usize::from(model) >= 3 {
+                rect(left + 6. * s, y + 6. * s, w - 12. * s, height - 12. * s, 6. * s, PAINT_SWATCH[paint as usize]);
+            } else if !self.garage_sheet.get().is_none() {
                 d(
                     "image",
                     format!(
@@ -687,7 +893,38 @@ impl Toybox {
         rect(x, y + 2. * s, w, h, 10. * s, 0xab9575);
         rect(x, y, w, h, 10. * s, CREAM);
         let tex = self.track_sheet.get();
-        if !tex.is_none() {
+        if matches!(code, GRASS | SAND | RINSE | HOOP | FLAME | PHOTO) {
+            let (label, shade) = match code {
+                HOOP => ("Hoop", 0xbd4934),
+                FLAME => ("Flame", 0xe8741c),
+                PHOTO => ("Photo", 0x5a6a72),
+                GRASS => ("Grass", 0x3e743b),
+                SAND => ("Sand", 0xa66c31),
+                _ => ("Rinse", 0x2f86b8),
+            };
+            let mid_x = x + w / 2.;
+            let mid_y = y + h * 0.33;
+            let az = (self.cam[0] - self.target[0]).atan2(self.cam[2] - self.target[2]);
+            let angle = az + f32::from(direction) * std::f32::consts::FRAC_PI_2;
+            let radius = (h * 0.23).min(w * 0.29);
+            let (dx, dy) = (angle.cos() * radius, angle.sin() * radius * 0.58);
+            d(
+                "line",
+                format!(
+                    "[{},{},{},{},{shade},{}]",
+                    N(mid_x - dx),
+                    N(mid_y - dy),
+                    N(mid_x + dx),
+                    N(mid_y + dy),
+                    N(8. * s),
+                ),
+            );
+            d(
+                "circle",
+                format!("[{},{},{},{}]", N(mid_x - dx), N(mid_y - dy), N(2. * s), CREAM),
+            );
+            text(label, mid_x, y + h * 0.6, 13. * s, INK, true, false);
+        } else if !tex.is_none() {
             let az = (self.cam[0] - self.target[0]).atan2(self.cam[2] - self.target[2]);
             let view = if code == 6 {
                 0
@@ -853,6 +1090,7 @@ impl Toybox {
                 ),
                 (48, "Reset track", RED),
             ]),
+            Some([(52, "Share table", INK), (53, "Open shared", INK)]),
             Some([(50, "Settings", INK), (51, "Quit", INK)]),
             self.camera_enabled
                 .then_some([(6, "Zoom in", INK), (45, "Zoom out", INK)]),
@@ -864,7 +1102,7 @@ impl Toybox {
         let cw = w.min(440. * s);
         let x = left + (w - cw) / 2.;
         // Placed for the tallest menu, so its buttons stay put when the zoom row comes and goes.
-        let y = ((top + bottom) / 2. - height(4.) / 2.).max(top);
+        let y = ((top + bottom) / 2. - height(5.) / 2.).max(top);
         let card = [x, y, cw, height(rows.len() as f32)];
         dialog_card(f, card, s);
         self.card = Some(card);
@@ -919,16 +1157,24 @@ impl Toybox {
                 NAMES[self.cars[self.selected].model as usize]
             }
         } else if let Some(i) = self.edit {
-            [
-                "Edit flat",
-                "Edit left",
-                "Edit right",
-                "Edit slope",
-                "Edit lift",
-                "Edit boost",
-                "Switch",
-                "Edit launch",
-            ][self.road[i].kind as usize]
+            match (self.road[i].arch, self.road[i].surface) {
+                (HOOP, _) => "Edit hoop",
+                (FLAME, _) => "Edit flame",
+                (PHOTO, _) => "Edit photo",
+                (_, Surface::Grass) => "Edit grass",
+                (_, Surface::Sand) => "Edit sand",
+                (_, Surface::Rinse) => "Edit rinse",
+                (_, Surface::Plastic) => [
+                    "Edit flat",
+                    "Edit left",
+                    "Edit right",
+                    "Edit slope",
+                    "Edit lift",
+                    "Edit boost",
+                    "Switch",
+                    "Edit launch",
+                ][self.road[i].kind as usize],
+            }
         } else {
             "Mashini"
         };
@@ -1072,7 +1318,33 @@ impl Toybox {
                 let ch = (f.height as f32 * 0.12).clamp(44. * s, 78. * s);
                 let base = bottom - h - gap;
                 let family = self.track_family;
-                let rows = if family.is_none() || family == Some(1) {
+                if family.is_none() {
+                    let mats_width = 66. * s;
+                    let beside_pause = left + w - h - gap - mats_width;
+                    let fits = beside_pause - mats_width - gap >= left + tw + gap;
+                    let pos = if fits {
+                        [beside_pause, top]
+                    } else {
+                        [left + w - mats_width, top + h + gap]
+                    };
+                    self.button(
+                        67,
+                        "Mats",
+                        pos,
+                        [mats_width, h],
+                        INK,
+                        s,
+                    );
+                    let stunts_pos = if fits {
+                        [beside_pause - mats_width - gap, top]
+                    } else {
+                        [left + w - 2. * mats_width - gap, top + h + gap]
+                    };
+                    self.button(68, "Stunts", stunts_pos, [mats_width, h], INK, s);
+                }
+                let rows = if matches!(family, Some(GRASS | HOOP)) {
+                    3
+                } else if matches!(family, None | Some(1)) {
                     2
                 } else {
                     1
@@ -1081,11 +1353,23 @@ impl Toybox {
                 let count = if family.is_none() { 7 } else { rows * 4 };
                 for n in 0..count {
                     let (code, dir, id, col, row, cols) = if let Some(code) = family {
-                        let code = if code == 1 && n >= 4 { 2 } else { code };
-                        let first = if code == FORK_RIGHT {
-                            94
-                        } else {
-                            70 + code * 4
+                        let code = match (code, n >= 4) {
+                            (HOOP, true) if n >= 8 => PHOTO,
+                            (HOOP, true) => FLAME,
+                            (1, true) => 2,
+                            (GRASS, true) if n >= 8 => RINSE,
+                            (GRASS, true) => SAND,
+                            _ => code,
+                        };
+                        let first = match code {
+                            FORK_RIGHT => 94,
+                            GRASS => 114,
+                            SAND => 118,
+                            RINSE => 122,
+                            HOOP => 140,
+                            FLAME => 144,
+                            PHOTO => 148,
+                            _ => 70 + code * 4,
                         };
                         (code, n % 4, first + n % 4, n % 4, n / 4, 4)
                     } else {
@@ -1163,12 +1447,41 @@ impl Toybox {
             }
             Page::Garage => {
                 let card_height = garage_card_height(f);
+                let options = bottom - 2. * h - gap - h - gap;
                 self.garage_cards(
-                    [x, bottom - 2. * (h + gap) - card_height, bw, card_height],
+                    [x, options - card_height - gap, bw, card_height],
                     s,
                     false,
+                    3,
                 );
-                self.garage_cards([x, bottom - 2. * h - gap, bw, h], s, true);
+                self.garage_cards(
+                    [x, options - 2. * card_height - 2. * gap, bw, card_height],
+                    s,
+                    false,
+                    0,
+                );
+                let parts = self.parts;
+                let sticker = format!("Decal: {}", scene::STICKER_NAMES[self.sticker as usize]);
+                let cell = (bw - 3. * gap) / 4.;
+                for (i, (id, label, on)) in [
+                    (130, "Spoiler", parts & crate::physics::SPOILER != 0),
+                    (131, "Big wheels", parts & crate::physics::BIG_WHEELS != 0),
+                    (132, "Rider", parts & crate::physics::RIDER != 0),
+                    (133, sticker.as_str(), self.sticker != 0),
+                ]
+                .into_iter()
+                .enumerate()
+                {
+                    self.button(
+                        id,
+                        label,
+                        [x + i as f32 * (cell + gap), options],
+                        [cell, h],
+                        if on { GO } else { INK },
+                        s,
+                    );
+                }
+                self.garage_cards([x, bottom - 2. * h - gap, bw, h], s, true, 0);
                 let y = bottom - h;
                 rect(x, y + 2. * s, bw, h, 12. * s, 0x998568);
                 rect(x, y, bw, h, 12. * s, GO);
@@ -1239,6 +1552,59 @@ impl Toybox {
             f.height as f32 / 2. - k * dot(up),
             k,
         ))
+    }
+    /// Particle bursts, the photo flash and a toast for each arch a car drove through.
+    fn arches(&mut self, dt: f32, f: &FrameInfo) {
+        let fx = self.studio.as_ref().map_or(Handle::NONE, |s| s.portal_fx);
+        let events: Vec<_> = self.sim.events.drain(..).collect();
+        for e in events {
+            let k = usize::from(e.kind - HOOP);
+            let count = self.cars.get(e.car).map_or(1, |c| c.passes[k]);
+            let (label, color, burst) = match e.kind {
+                HOOP => ("Hoop!", 0xff5a44, 60),
+                FLAME => ("Singed!", 0xff8a1f, 150),
+                _ => ("Photo!", 0xffffff, 40),
+            };
+            if e.kind == PHOTO {
+                self.flash = 0.3;
+            }
+            self.toast = Some((format!("{label} ×{count}"), 1.6));
+            if fx != Handle::NONE {
+                fx.call(
+                    "burst",
+                    &format!(
+                        r#"[{burst},[{},{},{}],{{"color":{color}}}]"#,
+                        e.at.x, e.at.y, e.at.z
+                    ),
+                );
+            }
+        }
+        self.rinse_seen.resize(self.cars.len(), 0);
+        for (c, seen) in self.cars.iter().zip(self.rinse_seen.iter_mut()) {
+            if c.rinses > *seen && fx != Handle::NONE {
+                fx.call(
+                    "burst",
+                    &format!(r#"[70,[{},{},{}],{{"color":8115442}}]"#, c.p.x, c.p.y + 0.4, c.p.z),
+                );
+            }
+            *seen = c.rinses;
+        }
+        self.flash = (self.flash - dt).max(0.);
+        if self.flash > 0. {
+            d(
+                "rect",
+                format!("[0,0,{},{},[1,1,1,{}]]", f.width, f.height, N(self.flash / 0.3 * 0.7)),
+            );
+        }
+        if let Some((label, left)) = self.toast.take() {
+            if left > dt {
+                let s = f.scale.max(0.8);
+                let (x, y) = (f.width as f32 / 2., f.safe_area[0] + 66. * s);
+                rect(x - 90. * s, y, 180. * s, 40. * s, 14. * s, INK);
+                text(&label, x, y + 6. * s, 24. * s, CREAM, true, true);
+                self.toast = Some((label, left - dt));
+            }
+        }
     }
     /// Bursts the engine's particles where a car leaves and where it reappears, once as each
     /// teleport starts (a car's `portal` timer jumps back up).
@@ -1561,7 +1927,7 @@ impl Game for Toybox {
         std::panic::set_hook(Box::new(|e| starhermit_guest::report_panic(e)));
         crate::cursor::show(CREAM, INK);
         let mut kinds = START.to_vec();
-        let mut fleet = vec![STARTER_CAR];
+        let mut fleet = vec![(STARTER_CAR.0, STARTER_CAR.1, 0, 0)];
         let mut upgrade_oval = false;
         let mut supply_bucket = true;
         let saved_anchors = storage::get("track-anchors");
@@ -1570,7 +1936,7 @@ impl Game for Toybox {
                 let n = n as usize;
                 if (1..=36).contains(&n)
                     && v.len() >= n + 3
-                    && v[1..=n].iter().all(|k| *k <= crate::physics::CREST)
+                    && v[1..=n].iter().all(|k| *k <= PHOTO)
                 {
                     kinds = v[1..=n].to_vec();
                     supply_bucket = saved_anchors.is_none() && kinds == [3, 0, 2, 2, 5, 4, 2, 2];
@@ -1582,9 +1948,18 @@ impl Game for Toybox {
                     }
                     let valid: Vec<_> = v[n + 1..]
                         .chunks_exact(2)
-                        .filter(|p| p[0] < 3 && p[1] < 5)
+                        .filter(|p| usize::from(p[0]) < crate::physics::MODELS && p[1] < 5)
                         .take(MAX_CARS)
                         .map(|p| (p[0], p[1]))
+                        .collect();
+                    let styles = storage::get("car-styles").unwrap_or_default();
+                    let valid: Vec<_> = valid
+                        .into_iter()
+                        .enumerate()
+                        .map(|(i, (m, p))| {
+                            let at = |k| styles.get(2 * i + k).copied().unwrap_or(0);
+                            (m, p, at(0) & 7, at(1) % crate::physics::STICKERS)
+                        })
                         .collect();
                     if !valid.is_empty() {
                         fleet = valid
@@ -1654,7 +2029,7 @@ impl Game for Toybox {
         let mut sim = World::new(&road, &buckets);
         let cars = fleet
             .into_iter()
-            .map(|(k, p)| sim.spawn(k, p, &road))
+            .map(|(k, p, parts, sticker)| sim.spawn_with(k, p, parts, sticker, &road))
             .collect();
         Self {
             studio: None,
@@ -1683,6 +2058,11 @@ impl Game for Toybox {
             selected: 0,
             kind: 0,
             color: 0,
+            parts: 0,
+            sticker: 0,
+            flash: 0.,
+            rinse_seen: vec![],
+            toast: None,
             paused: false,
             idle_camera: Default::default(),
             follow_camera: Default::default(),
@@ -1878,7 +2258,7 @@ impl Game for Toybox {
                 Some(before) => before.toward(c, t),
                 None => CarFrame::of(c),
             };
-            m.pose_at(studio.batch(), shown.p, shown.rotation, shown.spin, false, 0., 0.);
+            m.pose_at(studio.batch(), shown.p, shown.rotation, shown.spin, false, 0., 0., shown.air > 0.12);
             if self.follow_now.map(|(index, _)| index) == Some(i) {
                 drawn = Some(shown);
             }
@@ -1910,7 +2290,11 @@ impl Game for Toybox {
             let mut s = Studio::new(f.level.min(9));
             s.road(&self.road, &self.buckets);
             s.buckets(&self.buckets);
-            self.models = self.cars.iter().map(|c| s.car(c.model, c.paint)).collect();
+            self.models = self
+                .cars
+                .iter()
+                .map(|c| s.car(c.model, c.paint, c.parts, c.sticker))
+                .collect();
             self.studio = Some(s)
         }
         self.idle_camera.advance(
@@ -1937,15 +2321,15 @@ impl Game for Toybox {
             self.models = self
                 .cars
                 .iter()
-                .map(|c| studio.car(c.model, c.paint))
+                .map(|c| studio.car(c.model, c.paint, c.parts, c.sticker))
                 .collect();
             if let Some(m) = self.preview.take() {
                 m.discard();
                 let c = &self.cars[self.selected];
                 self.preview = Some(if self.page == Page::Garage {
-                    studio.car(self.kind, self.color)
+                    studio.car(self.kind, self.color, self.parts, self.sticker)
                 } else {
-                    studio.car(c.model, c.paint)
+                    studio.car(c.model, c.paint, c.parts, c.sticker)
                 })
             }
         }
@@ -2004,7 +2388,11 @@ impl Game for Toybox {
             if self.page == Page::Garage {
                 let s = f.scale.max(0.8);
                 let header = f.safe_area[0] + 66. * s;
-                let cards = f.height as f32 - f.safe_area[2] - 108. * s - garage_card_height(&f);
+                let cards = f.height as f32
+                    - f.safe_area[2]
+                    - 108. * s
+                    - 54. * s
+                    - 2. * garage_card_height(&f);
                 let available = (cards - header).max(60. * s);
                 let fov = 2. * 18.5_f32.to_radians().tan();
                 d = d.max(1.95 * f.height as f32 / (fov * available));
@@ -2050,6 +2438,18 @@ impl Game for Toybox {
         studio.flush();
         studio.sky_frame(dt);
         self.portals();
+        let shared = SHARED.with(|s| s.borrow_mut().take());
+        if let Some(code) = shared {
+            let ok = self.load_table(&code);
+            self.toast = Some((
+                if ok { "Shared table opened" } else { "No table code on the clipboard" }.into(),
+                2.4,
+            ));
+            if ok {
+                self.page(Page::Play);
+            }
+        }
+        self.arches(dt as f32, &f);
         if follow.is_some() {
             self.buttons.clear();
             self.menu_area = None;
@@ -2135,10 +2535,11 @@ struct CarFrame {
     p: crate::physics::Pose,
     rotation: [f32; 4],
     spin: [f32; 4],
+    air: f32,
 }
 impl CarFrame {
     fn of(c: &Car) -> Self {
-        Self { p: c.p, rotation: c.rotation, spin: c.spin }
+        Self { p: c.p, rotation: c.rotation, spin: c.spin, air: c.air }
     }
     /// `c` drawn `t` of the way from this frame to its current pose. A jump of more than
     /// half a metre (a teleport back to the start) is not blended.

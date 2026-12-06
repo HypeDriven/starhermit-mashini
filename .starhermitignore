@@ -6,6 +6,8 @@ Cargo.toml
 Cargo.lock
 
 README.md
+spec.md
+todo.md
 previews/
 publication.json
 rust-toolchain.toml

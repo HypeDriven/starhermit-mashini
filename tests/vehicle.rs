@@ -1,5 +1,69 @@
-use mashini::physics::{Bucket, CLEATS, World, build, cleat};
+use mashini::physics::{Bucket, CLEATS, GRASS, SAND, World, build, build_at, cleat, place_track};
 const DT: f32 = 1. / 120.;
+
+#[test]
+fn mats_change_wheel_grip_and_rolling_resistance() {
+    let coast = |piece, impulse, frames| {
+        let road = build(&[piece, 0]);
+        let mut world = World::new(&road, &[]);
+        let mut cars = [world.spawn(0, 0, &road)];
+        for _ in 0..60 {
+            world.step(&mut cars, &road, &mut [], DT);
+        }
+        world.flick(&cars[0], impulse);
+        for _ in 0..frames {
+            world.step(&mut cars, &road, &mut [], DT);
+        }
+        world.velocity(&cars[0])
+    };
+    let plastic = coast(0, [5., 0., 0.], 84)[0];
+    let grass = coast(GRASS, [5., 0., 0.], 84)[0];
+    println!("Forward speed after 0.7 s: grass {grass:.3}, plastic {plastic:.3} m/s");
+    assert!(grass + 0.8 < plastic, "grass {grass}, plastic {plastic}");
+    let plastic = coast(0, [3., 0., 1.7], 23)[2].abs();
+    let sand = coast(SAND, [3., 0., 1.7], 23)[2].abs();
+    println!("Sideways speed after 0.19 s: sand {sand:.3}, plastic {plastic:.3} m/s");
+    assert!(sand > plastic, "sand {sand}, plastic {plastic}");
+}
+
+#[test]
+fn pit_rinse_mat_rinses_the_car_and_lets_it_roll_on_farther() {
+    use mashini::physics::{RINSE, RINSE_GLOW};
+    let run = |piece| {
+        let road = build(&[piece, 0, 0, 0]);
+        let mut world = World::new(&road, &[]);
+        let mut cars = [world.spawn(0, 0, &road)];
+        for _ in 0..60 {
+            world.step(&mut cars, &road, &mut [], DT);
+        }
+        world.flick(&cars[0], [4., 0., 0.]);
+        let mut rinsed = 0.0_f32;
+        for _ in 0..120 {
+            world.step(&mut cars, &road, &mut [], DT);
+            rinsed = rinsed.max(cars[0].rinse);
+        }
+        (cars[0].p.x, rinsed, cars[0].rinses)
+    };
+    let (plain_x, plain_rinse, plain_count) = run(0);
+    let (rinse_x, rinse_glow, rinse_count) = run(RINSE);
+    println!("x after 1 s: rinse {rinse_x:.2}, plastic {plain_x:.2}; glow {rinse_glow:.2}");
+    assert!(rinse_x > plain_x + 0.1, "rinse {rinse_x}, plastic {plain_x}");
+    assert_eq!((plain_rinse, plain_count), (0., 0));
+    assert!(rinse_glow > RINSE_GLOW - 0.1 && rinse_count == 1);
+}
+
+#[test]
+fn sand_mat_connects_flush_to_grass_mat() {
+    let grass = build(&[GRASS]);
+    let end = grass[0].at(1.);
+    let anchor = place_track(SAND, end.a, end.x + 2.8, end.z + 0.2, &grass);
+    let sand = build_at(&[SAND], &[Some(anchor)]);
+    let start = sand[0].at(0.);
+    assert!((start.x - end.x).abs() < 0.01);
+    assert!((start.y - end.y).abs() < 0.01);
+    assert!((start.z - end.z).abs() < 0.01);
+    assert!(sand[0].at(1.).x > end.x + 5.9);
+}
 #[test]
 fn ledge_preserves_momentum_tips_and_recovers() {
     let road = build(&[0]);
@@ -113,7 +177,7 @@ fn automatic_fork_routes_all_models_around_loop_then_into_bucket() {
     let road = build(&START);
     let gate = road.iter().position(|r| r.kind == 6).unwrap();
     assert!(road.iter().any(|r| r.kind == 8));
-    for model in 0..3 {
+    for model in 0..mashini::physics::MODELS as u8 {
         let mut buckets = [starter_bucket(&road)];
         let mut world = World::new(&road, &buckets);
         let mut cars = [world.spawn(model, 0, &road)];
@@ -309,7 +373,7 @@ fn starter_racing_circuits_drive_two_laps() {
         let road = build(codes);
         let finish = road.last().unwrap().at(1.);
         assert!((finish.x - road[0].p.x).hypot(finish.z - road[0].p.z) < 0.001);
-        for model in 0..3 {
+        for model in 0..mashini::physics::MODELS as u8 {
             let mut w = World::new(&road, &[]);
             let mut cars = [w.spawn(model, 0, &road)];
             let mut target = 1;
@@ -355,7 +419,7 @@ fn stunt_courses_grow_and_all_three_cars_splash_after_the_final_drop() {
             "{name}: {length}m long, drop {drop} after {last_drop}"
         );
         (last_length, last_drop) = (length, drop);
-        for model in 0..3 {
+        for model in 0..mashini::physics::MODELS as u8 {
             let mut pools: Vec<_> = starter_buckets(i, &road).collect();
             if name == "Waterfall Bend" {
                 assert_eq!(pools[0].depth, mashini::physics::BucketDepth::ExtraDeep);
@@ -437,7 +501,7 @@ fn both_comet_run_splitters_send_each_car_to_the_matching_pool() {
         let mut route = codes.to_vec();
         route[owner] = LAUNCH;
         let road = build_at(&route, &starter_anchors(7));
-        for model in 0..3 {
+        for model in 0..mashini::physics::MODELS as u8 {
             let mut pools: Vec<_> = starter_buckets(7, &road).collect();
             assert_eq!(pools.len(), 3);
             let mut world = World::new(&road, &pools);
@@ -455,4 +519,66 @@ fn both_comet_run_splitters_send_each_car_to_the_matching_pool() {
             );
         }
     }
+}
+
+fn run_on(
+    pieces: &[u8],
+    model: u8,
+    parts: u8,
+    push: [f32; 3],
+    steps: usize,
+) -> (mashini::physics::Car, World) {
+    let road = build(pieces);
+    let mut world = World::new(&road, &[]);
+    let mut cars = [world.spawn_with(model, 0, parts, 0, &road)];
+    for _ in 0..60 {
+        world.step(&mut cars, &road, &mut [], DT);
+    }
+    world.flick(&cars[0], push);
+    for _ in 0..steps {
+        world.step(&mut cars, &road, &mut [], DT);
+    }
+    let [car] = cars;
+    (car, world)
+}
+
+#[test]
+fn every_model_rolls_and_the_garage_holds_six() {
+    assert_eq!(mashini::physics::MODELS, 6);
+    for model in 0..6 {
+        let (car, _) = run_on(&[0; 4], model, 0, [4., 0., 0.], 120);
+        assert!(car.p.x > -5., "model {model} at {:?}", car.p);
+        assert!(car.p.y > 3.0 && car.p.y < 4.2, "model {model} height {}", car.p.y);
+    }
+}
+
+#[test]
+fn hoop_flame_and_photo_arches_count_each_pass_and_hoops_kick_the_car_on() {
+    use mashini::physics::{FLAME, HOOP, PHOTO};
+    for (arch, slot) in [(HOOP, 0), (FLAME, 1), (PHOTO, 2)] {
+        let (car, mut world) = run_on(&[0, arch, 0, 0], 0, 0, [5., 0., 0.], 360);
+        let mut passes = car.passes;
+        assert_eq!(passes[slot], 1, "arch {arch}: {passes:?} at {:?}", car.p);
+        passes[slot] = 0;
+        assert_eq!(passes, [0; 3]);
+        let events: Vec<_> = world.events.drain(..).collect();
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].kind, arch);
+    }
+    let plain = run_on(&[0, 0, 0, 0], 0, 0, [5., 0., 0.], 360).0.p.x;
+    let hooped = run_on(&[0, HOOP, 0, 0], 0, 0, [5., 0., 0.], 360).0.p.x;
+    assert!(hooped > plain + 0.3, "hoop {hooped}, plain {plain}");
+}
+
+#[test]
+fn spoiler_presses_the_car_down_and_big_wheels_roll_over_grass() {
+    use mashini::physics::{BIG_WHEELS, SPOILER};
+    // Thrown up and forward, the spoiler car comes down sooner.
+    let thrown = |parts| run_on(&[0; 6], 0, parts, [14., 4., 0.], 40).0;
+    let (plain, spoiler) = (thrown(0), thrown(SPOILER));
+    assert!(plain.air > 0.1, "airborne {}", plain.air);
+    assert!(spoiler.p.y < plain.p.y - 0.02, "{} vs {}", spoiler.p.y, plain.p.y);
+    let grass = |parts| run_on(&[GRASS, GRASS, 0], 0, parts, [6., 0., 0.], 150).0.p.x;
+    let (small, big) = (grass(0), grass(BIG_WHEELS));
+    assert!(big > small + 0.2, "big {big}, small {small}");
 }

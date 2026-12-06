@@ -1,6 +1,6 @@
 use crate::physics::{
     Bucket, CLEATS, Car, LIFT_FLIGHT_HEIGHT, LIFT_INSET, LIFT_PULLEY_RADIUS, LIFT_SPEED, Segment,
-    World, cleat,
+    Surface, World, cleat,
 };
 use starhermit_guest::{Handle as H, Transform, json::Json, new, read_file};
 use std::collections::HashMap;
@@ -96,12 +96,114 @@ fn roll(angle: f32) -> [f32; 4] {
     [0., 0., (angle * 0.5).sin(), (angle * 0.5).cos()]
 }
 const PAINT: [u32; 5] = [0xc43b26, 0x1e847f, 0xf3ba47, 0x668ac1, 0xaa5880];
-pub const NAMES: [&str; 3] = ["Sprint GT", "Vista Wagon", "Orchard Pickup"];
+pub const NAMES: [&str; 6] = [
+    "Sprint GT",
+    "Vista Wagon",
+    "Orchard Pickup",
+    "Spoke Bike",
+    "Trail ATV",
+    "Hen Hauler",
+];
+/// Sticker names, in `Car::sticker` order.
+pub const STICKER_NAMES: [&str; 5] = ["None", "Stripes", "Star", "Checks", "Flames"];
+/// Where a hood sticker sits per model: centre x, surface y, half length, half width.
+const HOOD: [[f32; 4]; 6] = [
+    [0.93, 0.655, 0.3, 0.3],
+    [0.98, 0.70, 0.28, 0.3],
+    [0.95, 0.65, 0.26, 0.3],
+    [0.15, 0.785, 0.26, 0.11],
+    [0.15, 0.855, 0.4, 0.28],
+    [-0.1, 1.09, 0.4, 0.3],
+];
+/// Where the rider sits per model: x and the height of the perch.
+const PERCH: [[f32; 2]; 6] = [
+    [-0.1, 1.09],
+    [-0.2, 1.33],
+    [0.27, 1.14],
+    [-0.3, 0.77],
+    [-0.15, 0.97],
+    [-0.45, 1.0],
+];
+/// Tail x and height of the spoiler per model.
+const TAIL: [[f32; 2]; 6] = [
+    [-1.3, 0.8],
+    [-1.38, 0.9],
+    [-1.3, 0.85],
+    [-1.05, 0.78],
+    [-0.95, 0.85],
+    [-1.3, 1.05],
+];
 pub struct Model {
     pub root: H,
     nodes: [H; 8],
     groups: Vec<H>,
     finish: H,
+    model: u8,
+    /// Wheel radius scale (the model's, times the big-wheel part).
+    wheel_scale: f32,
+    /// Phase of the rider's wave, advanced by `Model::wave`.
+    shake: std::cell::Cell<f32>,
+    /// The rider's waving arm and the point it pivots on.
+    arm: Option<(H, [f32; 3])>,
+    /// Clip-on and sticker meshes with their geometry and materials, disposed with the model.
+    extras: Vec<H>,
+    owned: Vec<H>,
+}
+fn sticker_shape(kind: u8, [hx, hy, l, w]: [f32; 4]) -> Option<(Vec<f32>, Vec<u16>)> {
+    let mut pos = vec![];
+    let mut ix = vec![];
+    let mut quad = |x0: f32, x1: f32, z0: f32, z1: f32| {
+        let b = (pos.len() / 3) as u16;
+        for (x, z) in [(x0, z0), (x1, z0), (x1, z1), (x0, z1)] {
+            pos.extend([hx + x, hy, z]);
+        }
+        ix.extend([b, b + 2, b + 1, b, b + 3, b + 2]);
+    };
+    match kind {
+        1 => {
+            quad(-l, l, -w * 0.38, -w * 0.12);
+            quad(-l, l, w * 0.12, w * 0.38);
+        }
+        3 => {
+            let (cw, cl) = (w * 0.5, l * 0.5);
+            for i in 0..4 {
+                for j in 0..2 {
+                    if (i + j) % 2 == 0 {
+                        let (x, z) = (-l + cl * i as f32, -w + cw * j as f32);
+                        quad(x, x + cl, z, z + cw);
+                    }
+                }
+            }
+        }
+        _ => {}
+    }
+    let mut tri = |pts: [(f32, f32); 3]| {
+        let b = (pos.len() / 3) as u16;
+        for (x, z) in pts {
+            pos.extend([hx + x, hy, z]);
+        }
+        ix.extend([b, b + 2, b + 1]);
+    };
+    match kind {
+        2 => {
+            let r = w.min(l) * 0.95;
+            let pt = |k: usize| {
+                let a = std::f32::consts::TAU * k as f32 / 10.;
+                let rad = if k % 2 == 0 { r } else { r * 0.42 };
+                (rad * a.cos(), rad * a.sin())
+            };
+            for k in 0..10 {
+                tri([(0., 0.), pt(k), pt(k + 1)]);
+            }
+        }
+        4 => {
+            for (z, len) in [(-w * 0.55, 0.7), (0., 1.), (w * 0.55, 0.7)] {
+                tri([(-l, z - w * 0.28), (-l, z + w * 0.28), (-l + 2. * l * len, z)]);
+            }
+        }
+        _ => {}
+    }
+    (!ix.is_empty()).then_some((pos, ix))
 }
 fn load_water(level: u32) -> Option<crate::water::Waves> {
     let tier = if level < 3 {
@@ -172,6 +274,11 @@ pub struct Studio {
     shadow: H,
     brass: H,
     rail: H,
+    grass: H,
+    sand: H,
+    rinse: H,
+    flame: H,
+    steel: H,
     track_geo: Vec<H>,
     track_nodes: Vec<H>,
     /// While the track is built: its fixed meshes (nothing moves, hides, re-materials or picks
@@ -398,6 +505,11 @@ impl Studio {
             shadow: mat(0x284841, 0.06, 0.57),
             brass: mat(0xd9a35f, 0.74, 0.29),
             rail: mat(0xf49641, 0.19, 0.33),
+            grass: mat(0x537e39, 0., 1.),
+            sand: mat(0xd9ac64, 0., 0.94),
+            rinse: mat(0x4aa8d8, 0.1, 0.2),
+            flame: mat(0xff7a1a, 0., 0.8),
+            steel: mat(0x6c747a, 0.8, 0.35),
             level,
             track_geo: vec![],
             track_nodes: vec![],
@@ -443,6 +555,63 @@ impl Studio {
         let h = mesh(p, g, m);
         h.set_trs(xyz, [0., 0., 0., 1.], scale);
         h
+    }
+    /// A stunt arch over a straight piece: a hoop, a flame arch or a photo gantry.
+    fn arch(&mut self, r: &Segment) {
+        let m = r.at(0.5);
+        let at = |side: f32, y: f32| {
+            [
+                m.x - m.a.sin() * side,
+                m.y + y,
+                m.z + m.a.cos() * side,
+            ]
+        };
+        let (steel, brass, shadow, ivory) =
+            (self.steel, self.brass, self.shadow, self.ivory);
+        let post_material = if r.arch == crate::physics::FLAME { self.brass } else { self.steel };
+        for side in [-1.18, 1.18] {
+            let h = self.shape(self.track, self.cylinder, post_material, at(side, 0.8), [0.09, 1.6, 0.09]);
+            self.still(h, post_material, None);
+        }
+        let beam = |this: &mut Self, material: H, y: f32, size: [f32; 3], side: f32| {
+            let h = this.shape(this.track, this.cube, material, at(side, y), size);
+            h.set_trs(at(side, y), yaw(-m.a), size);
+            this.still(h, material, None);
+        };
+        match r.arch {
+            crate::physics::HOOP => {
+                let ring = new("TorusGeometry", "[1,0.07,10,32]");
+                self.track_geo.push(ring);
+                let h = mesh(self.track, ring, self.red);
+                h.set_trs(at(0., 0.95), yaw(std::f32::consts::FRAC_PI_2 - m.a), [0.95, 0.95, 1.]);
+                self.still(h, self.red, Some(ring));
+                beam(self, steel, 1.62, [0.12, 0.12, 2.5], 0.);
+            }
+            crate::physics::FLAME => {
+                beam(self, brass, 1.62, [0.2, 0.14, 2.6], 0.);
+                for side in [-1.18, 1.18] {
+                    let cone = new("CylinderGeometry", "[0.01,1,1,10]");
+                    self.track_geo.push(cone);
+                    let h = mesh(self.track, cone, self.flame);
+                    h.set_trs(at(side, 1.95), [0., 0., 0., 1.], [0.2, 0.7, 0.2]);
+                    self.still(h, self.flame, Some(cone));
+                    let flame = new("CylinderGeometry", "[0.01,1,1,10]");
+                    self.track_geo.push(flame);
+                    let h = mesh(self.track, flame, self.flame);
+                    h.set_trs(at(side * 0.5, 1.9), [0., 0., 0., 1.], [0.16, 0.5, 0.16]);
+                    self.still(h, self.flame, Some(flame));
+                }
+            }
+            _ => {
+                beam(self, steel, 1.62, [0.2, 0.14, 2.6], 0.);
+                // The camera on the beam, its lens facing down the lane, and a flash lamp.
+                beam(self, shadow, 1.86, [0.42, 0.3, 0.34], 0.);
+                beam(self, ivory, 1.95, [0.2, 0.08, 0.2], 0.55);
+                let lens = self.shape(self.track, self.cylinder, self.steel, at(0., 1.86), [0.1, 0.5, 0.1]);
+                lens.set_trs(at(0., 1.86), yaw(-m.a), [0.1, 0.5, 0.1]);
+                self.still(lens, self.steel, None);
+            }
+        }
     }
     /// A fixed track mesh: lite merges it with the others of its material once the track is built.
     fn still(&mut self, h: H, material: H, owned: Option<H>) {
@@ -589,7 +758,10 @@ impl Studio {
             material.release();
         }
         let screen_effects = H::RENDERER.get("capabilities.screenEffects");
+        // 1.57: false where the scene colour stays blank (e.g. a WebGL 2 fallback without float targets).
+        let scene_color = H::RENDERER.get("capabilities.sceneColor");
         let refraction = screen_effects.as_str() == Some("full")
+            && scene_color.as_bool() != Some(false)
             && !crate::quality::lite()
             && !crate::dev::on("nowaterfx")
             && !crate::dev::on("unlit");
@@ -1017,7 +1189,12 @@ impl Studio {
                 5 => self.red,
                 6 | 8 => self.green,
                 7 => self.brass,
-                _ => self.rail,
+                _ => match r.surface {
+                    Surface::Plastic => self.rail,
+                    Surface::Grass => self.grass,
+                    Surface::Sand => self.sand,
+                    Surface::Rinse => self.rinse,
+                },
             };
             self.still(mesh(self.track, g, deck), deck, Some(g));
             let p = r.at(0.05);
@@ -1053,6 +1230,9 @@ impl Studio {
                 );
                 h.set_f64("rotation.y", -joint.a as f64);
                 self.still(h, self.brass, None);
+            }
+            if r.arch != 0 {
+                self.arch(r);
             }
             if r.kind == 6 {
                 let hinge = r.lever(0., 0.);
@@ -1238,7 +1418,7 @@ impl Studio {
         ];
         self.radius = ((xmax - xmin) * 0.5 + 2.).max((zmax - zmin) * 0.5 + 2.);
     }
-    pub fn car(&mut self, model: u8, paint: u8) -> Model {
+    pub fn car(&mut self, model: u8, paint: u8, parts: u8, sticker: u8) -> Model {
         let tier = match self.level {
             0..=2 => 0,
             3..=5 => 1,
@@ -1249,6 +1429,7 @@ impl Studio {
             .car_assets
             .entry((model, tier))
             .or_insert_with(|| load_car(model, tier));
+        let chunks = &*chunks;
         let root = group(H::SCENE);
         // Cars always move: keep them out of the renderer's cached static shadow casters.
         root.set("movable", "true");
@@ -1262,6 +1443,56 @@ impl Studio {
             ),
             "nopaint",
         );
+        let mut extras = vec![];
+        let mut owned = vec![];
+        let black = self.mats[1];
+        if parts & crate::physics::SPOILER != 0 {
+            let [tx, ty] = TAIL[model as usize];
+            let bar = |p: [f32; 3], h: [f32; 3]| {
+                let m = mesh(nodes[1], self.cube, black);
+                m.set_position(p[0], p[1], p[2]);
+                m.set_scale(h[0] * 2., h[1] * 2., h[2] * 2.);
+                m
+            };
+            let w = if model == 3 { 0.34 } else { 0.5 };
+            extras.push(bar([tx, ty, 0.], [0.16, 0.018, w]));
+            for z in [-w * 0.6, w * 0.6] {
+                extras.push(bar([tx, ty - 0.07, z], [0.025, 0.07, 0.02]));
+            }
+        }
+        if let Some((pos, ix)) = sticker_shape(sticker, HOOD[model as usize]) {
+            let color = [0, 0xf6efe0, 0xffd23f, 0xf6efe0, 0xff7a1a][sticker as usize % 5];
+            let material = mat(color, 0., 0.45);
+            let geo = geom(&pos, &ix);
+            let m = mesh(nodes[1], geo, material);
+            m.set("position.y", "0.012");
+            extras.push(m);
+            owned.extend([geo, material]);
+        }
+        let mut arm = None;
+        if parts & crate::physics::RIDER != 0 {
+            let [px, py] = PERCH[model as usize];
+            let head = new("SphereGeometry", "[1,12,8]");
+            owned.push(head);
+            let shirt = self.mats[8];
+            let fur = self.mats[5];
+            let part = |g: H, m: H, p: [f32; 3], sc: [f32; 3], parent: H| {
+                let mm = mesh(parent, g, m);
+                mm.set_position(p[0], p[1], p[2]);
+                mm.set_scale(sc[0], sc[1], sc[2]);
+                mm
+            };
+            extras.push(part(self.cube, shirt, [px, py + 0.13, 0.], [0.2, 0.26, 0.2], nodes[3]));
+            extras.push(part(head, fur, [px, py + 0.4, 0.], [0.14, 0.14, 0.14], nodes[3]));
+            for z in [-0.1, 0.1] {
+                extras.push(part(head, fur, [px - 0.02, py + 0.55, z], [0.05, 0.06, 0.04], nodes[3]));
+                extras.push(part(head, black, [px + 0.11, py + 0.43, z * 0.6], [0.03, 0.03, 0.03], nodes[3]));
+            }
+            let pivot = [px, py + 0.24, 0.13];
+            let a = group(nodes[3]);
+            extras.push(part(self.cube, fur, [0., -0.1, 0.], [0.07, 0.22, 0.07], a));
+            arm = Some((a, pivot));
+        }
         let mut groups = vec![];
         for &(g, m, geo) in chunks.iter() {
             groups.push(mesh(
@@ -1275,6 +1506,17 @@ impl Studio {
             nodes,
             groups,
             finish,
+            model,
+            wheel_scale: crate::physics::Spec::of(model).wheel
+                * if parts & crate::physics::BIG_WHEELS != 0 {
+                    crate::physics::BIG_WHEEL_SCALE
+                } else {
+                    1.
+                },
+            shake: std::cell::Cell::new(0.),
+            arm,
+            extras,
+            owned,
         }
     }
 }
@@ -1295,7 +1537,7 @@ fn load_car(model: u8, tier: u32) -> Vec<(usize, usize, H)> {
         let ni = word(&mut at);
         let mut pos = Vec::with_capacity(nv * 3);
         let mut normals = Vec::with_capacity(nv * 3);
-        let center = wheel_center(gr);
+        let center = wheel_center(model, gr);
         for _ in 0..nv {
             for axis in 0..6 {
                 let v = f32::from_le_bytes(bytes[at..at + 4].try_into().unwrap());
@@ -1320,20 +1562,17 @@ fn load_car(model: u8, tier: u32) -> Vec<(usize, usize, H)> {
     }
     out
 }
-fn wheel_center(g: usize) -> [f32; 3] {
+fn wheel_center(model: u8, g: usize) -> [f32; 3] {
     if g < 4 {
         [0.; 3]
     } else {
-        [
-            if g < 6 { -0.81 } else { 0.81 },
-            0.27,
-            if g % 2 == 0 { 0.51 } else { -0.51 },
-        ]
+        crate::physics::Spec::of(model).axles[g - 4]
     }
 }
 impl Model {
     pub fn pose(&self, batch: &mut Vec<Transform>, c: &Car, inspect: bool, explode: f32, angle: f32) {
-        self.pose_at(batch, c.p, c.rotation, c.spin, inspect, explode, angle)
+        let waving = inspect || c.air > 0.12;
+        self.pose_at(batch, c.p, c.rotation, c.spin, inspect, explode, angle, waving)
     }
     #[allow(clippy::too_many_arguments)]
     pub fn pose_at(
@@ -1345,6 +1584,7 @@ impl Model {
         inspect: bool,
         explode: f32,
         angle: f32,
+        waving: bool,
     ) {
         let q = if inspect {
             [0., (angle / 2.).sin(), 0., (angle / 2.).cos()]
@@ -1358,8 +1598,9 @@ impl Model {
             [1.; 3],
         ));
         for (g, h) in self.nodes.iter().enumerate() {
-            let mut v = wheel_center(g);
+            let mut v = wheel_center(self.model, g);
             let mut spin = 0.;
+            let mut scale = [1.; 3];
 
             match g {
                 1 => v[1] += explode * 1.36,
@@ -1367,7 +1608,8 @@ impl Model {
                 3 => v[1] += explode * 0.60,
                 4..=7 => {
                     v[2] *= 1. + explode * 2.2;
-                    spin = spins[g - 4]
+                    spin = spins[g - 4];
+                    scale = [self.wheel_scale, self.wheel_scale, 1.];
                 }
                 _ => (),
             }
@@ -1375,13 +1617,38 @@ impl Model {
                 *h,
                 v,
                 [0., 0., (spin * 0.5).sin(), (spin * 0.5).cos()],
+                scale,
+            ));
+        }
+        if let Some((arm, pivot)) = self.arm {
+            // Down at rest; raised and shaking while the wheels are off the deck.
+            self.shake.set(self.shake.get() + 1. / 60.);
+            let swing = if waving {
+                2.5 + 0.35 * (self.shake.get() * 14.).sin()
+            } else {
+                0.25
+            };
+            batch.push(Transform::new(
+                arm,
+                pivot,
+                [(swing * 0.5).sin(), 0., 0., (swing * 0.5).cos()],
                 [1.; 3],
             ));
         }
     }
     pub fn discard(self) {
         H::SCENE.remove(self.root);
-        for h in self.groups.into_iter().chain(self.nodes) {
+        for h in self
+            .groups
+            .into_iter()
+            .chain(self.nodes)
+            .chain(self.extras)
+            .chain(self.arm.map(|a| a.0))
+        {
+            h.release()
+        }
+        for h in self.owned {
+            h.call("dispose", "");
             h.release()
         }
         self.root.release();

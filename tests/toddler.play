@@ -3,17 +3,17 @@ expect Tracks
 expect Garage
 tap 65% 94%
 frames 3
-tap 72% 74%
-expect Orchard Pickup
-tap 64% 85%
-tap 50% 94%
+touch Hen Hauler
+frames 2
+expect Hen Hauler
+touch Go!
 frames 4
 swipe 96% 6% 96% 6% 50
 frames 40
 expect Toddler: off
-tap 39% 39%
+touch Toddler: off
 expect Toddler: on
-tap 50% 90%
+key Escape 2
 frames 3
 tap 65% 94%
 expect Mashini
@@ -22,20 +22,22 @@ expect Mashini
 swipe 96% 6% 96% 6% 50
 frames 40
 expect Toddler: on
-tap 61% 49%
+touch Reset track
 frames 2
 expect Choose a track
-tap 50% 26%
+touch Splash Jump
 frames 3
 expect Mashini
 swipe 96% 6% 96% 6% 50
 frames 40
 expect Toddler: on
-tap 39% 39%
+touch Toddler: on
 expect Toddler: off
-tap 50% 90%
+key Escape 2
 frames 3
 expect Tracks
 expect Garage
-tap 65% 94%
+frames 3
+touch Garage
+frames 3
 expect Sprint GT

@@ -17,10 +17,10 @@ expect Tracks
 swipe 96% 6% 96% 6% 50
 frames 40
 expect Reset track
-tap 61% 49%
+touch Reset track
 frames 2
 expect Choose a track
-tap 50% 26%
+touch Splash Jump
 frames 3
 expect Tracks
 save reset

@@ -1,7 +1,7 @@
 # Mashini — running spec
 
 Mashini is a die-cast toy car sandbox on a maple tabletop, built in Rust for the StarHermit engine
-(1.55.0, WebGPU in browsers). Published on StarHermit as uploaded game `8d693360-e3f1-48f3-91e8-638834104c34`.
+(1.57.0, WebGPU in browsers). Published on StarHermit as uploaded game `8d693360-e3f1-48f3-91e8-638834104c34`.
 
 ## Play
 
@@ -15,6 +15,25 @@ Mashini is a die-cast toy car sandbox on a maple tabletop, built in Rust for the
 - **Tracks**: pick a piece and its facing, tap the tabletop to place it. Matching connectors join at
   the same height. Tapping a placed piece replaces or removes it; boosters take **− Speed / + Speed**.
   The green switching junction has a brass lever that alternates routes after each car, or on tap.
+- **Tracks → Mats** offers grass, sand and rinse straightaways in four facings. Grass slows the wheels,
+  while sand has less sideways grip. A rinse (pit) mat is wet blue: it sprays the car with a burst of
+  droplets and lets it roll on with little resistance. All snap to connectors and are saved with the track.
+- **Tracks → Stunts** offers three arches over a straight, each in four facings. A **hoop** kicks a car on
+  through it, straightens it into the lane and throws every junction onto its second path (a hidden
+  line: the jump route). A **flame** arch singes the moment with a burst of fire and a small push, and
+  the car keeps going. A **photo** arch flashes the screen white as a car passes. Each pass shows a
+  toast with the car's running count ("Hoop! ×3"); missing an arch changes nothing. Cars count passes
+  across teleports back to the start.
+- **Garage** holds six models in two rows: Sprint GT, Vista Wagon, Orchard Pickup, and the Spoke Bike
+  (a motorbike on training wheels), the Trail ATV (knobbly tyres that roll over
+  grass and sand with little loss) and the Hen Hauler (a chicken-shaped truck that drags through grass and sand). Beneath them are
+  clip-on **Spoiler** (downforce that grows with speed and more grip), **Big wheels** (taller wheels
+  that lift the body and lose less speed on grass and sand), **Rider** (a small friend who waves while
+  the car is airborne) and **Decal** (cycles hood stickers: stripes, star, checks, flames; shown over the
+  paint and saved with the car). Parts and stickers are chosen before **Go** and kept with each car.
+- **Menu → Share table** copies a text code of the whole layout (pieces, anchors, buckets, launch
+  boost) to the clipboard; **Open shared** reads a code from the clipboard (asking for clipboard
+  permission) and replaces the layout with it, or says "No table code on the clipboard".
 - **Water bucket**: three glass bucket depths. Cars sink with bubbles; water resistance slows each
   submerged wheel.
 - Cars teleport back to the start after three seconds in water, after settling off the road, or after
@@ -78,7 +97,7 @@ Mashini is a die-cast toy car sandbox on a maple tabletop, built in Rust for the
 
 - `cargo test --release --offline`: simulation and route tests.
 - Engine render checks with play scripts: `starhermit . --render-check --guest --script tests/<name>.play`
-  for `workshop`, `route`, `camera`, `starters`, `toddler` and `menu` (phone-sized: the ⋯ hold,
+  for `workshop`, `route`, `camera`, `starters`, `toddler`, `menu`, `mats` and `stunts` (phone-sized: the ⋯ hold,
   short tap, dialog backdrops and Escape).
 
 ## Known gaps
@@ -91,4 +110,8 @@ Browser rendering uses the engine's asynchronous pipeline creation so newly enco
 
 On engine 1.53.0 and later, browser play through WebGL 2 compiles a frame's shader programs together and holds that frame until they are linked, blends skinned meshes in one pass, reuses the window pass's depth, and uses a hardware WebGL 2 context when WebGPU's adapter is software.
 
-On engine 1.55.0 (host API minor 55), slow devices get the engine's resolution and quality budget at the lowest graphics levels.
+Engine 1.56.0 (host API minor 56) provides Auto and Custom graphics modes in Options. Auto uses the engine's device calibration and keeps its untimed resolution scale steady through hitches it cannot fix.
+
+Engine 1.57.0 (host API minor 57): the bucket water refracts only where `renderer.capabilities.sceneColor` is true; otherwise it uses the translucent surface.
+
+The three newer models drive on the same tuned bodies as the first three (bike as the Sprint GT, ATV as the Orchard Pickup, hen as the Vista Wagon), so every starter course is completed by all six; they differ in how they take loose surfaces.

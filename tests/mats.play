@@ -1,0 +1,59 @@
+# viewport 390x844@2
+frames 4
+touch Tracks
+frames 3
+expect Mats
+touch =Ⅱ
+frames 3
+expect =▶
+touch =▶
+frames 3
+touch Mats
+frames 3
+expect Grass
+expect Sand
+save mats-picker
+touch Grass #2
+frames 3
+expect Place track
+touch Back
+frames 3
+expect Mats
+save canceled-placement
+touch New track
+frames 3
+touch Mats
+frames 3
+expect Grass
+expect Sand
+touch Grass
+frames 3
+expect Place track
+touch 50% 50%
+frames 3
+expect Tracks
+save grass-table
+touch Tracks
+frames 3
+touch Mats
+frames 3
+touch Sand
+frames 3
+expect Place track
+touch 65% 54%
+frames 3
+expect Tracks
+save grass-and-sand-table
+touch Tracks
+frames 3
+save before-rinse
+touch Mats
+frames 3
+expect Rinse
+save rinse-picker
+touch Rinse
+frames 3
+expect Place track
+touch Back
+frames 3
+expect Mats

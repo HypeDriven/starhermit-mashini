@@ -15,6 +15,54 @@ const DOWNHILL: u8 = 33;
 const DOWN_LEFT: u8 = 34;
 const DOWN_RIGHT: u8 = 35;
 pub const CREST: u8 = 36;
+pub const GRASS: u8 = 37;
+pub const SAND: u8 = 38;
+/// A wet pit mat: it rinses a car's wheels and lets it roll on with little resistance.
+pub const RINSE: u8 = 39;
+/// Stunt arches over a straight: a hoop to fly through, a flame to singe in, a photo flash.
+pub const HOOP: u8 = 40;
+pub const FLAME: u8 = 41;
+pub const PHOTO: u8 = 42;
+/// How many car models the garage holds.
+pub const MODELS: usize = 6;
+/// Clip-on parts a car can carry (bit set in `Car::parts`).
+pub const SPOILER: u8 = 1;
+pub const BIG_WHEELS: u8 = 2;
+pub const RIDER: u8 = 4;
+/// Number of sticker patterns (0 is bare paint).
+pub const STICKERS: u8 = 5;
+/// Seconds an arch effect lingers on a car after it passed through.
+pub const ARCH_GLOW: f32 = 2.5;
+/// Seconds a car stays marked as freshly rinsed after leaving the pit mat.
+pub const RINSE_GLOW: f32 = 4.;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Surface {
+    Plastic,
+    Grass,
+    Sand,
+    Rinse,
+}
+
+impl Surface {
+    fn friction(self) -> f32 {
+        match self {
+            Self::Plastic => 0.10,
+            Self::Grass => 0.28,
+            Self::Sand => 0.025,
+            Self::Rinse => 0.06,
+        }
+    }
+
+    fn rolling_resistance(self) -> f32 {
+        match self {
+            Self::Plastic => 0.43,
+            Self::Grass => 2.6,
+            Self::Sand => 1.35,
+            Self::Rinse => 0.12,
+        }
+    }
+}
 pub fn switch_code(current: u8, left: bool) -> u8 {
     if matches!(current, FORK_RIGHT | FORK_LEFT) {
         if left { FORK_LEFT } else { FORK_RIGHT }
@@ -238,8 +286,11 @@ pub struct Segment {
     pub start: f32,
     pub boost: f32,
     pub high_rails: bool,
+    pub surface: Surface,
     pub launch: bool,
     pub owner: usize,
+    /// 0 for plain road, else HOOP, FLAME or PHOTO.
+    pub arch: u8,
 }
 impl Segment {
     pub fn profile(&self) -> [(f32, f32); 8] {
@@ -339,6 +390,7 @@ pub fn build_at(kinds: &[u8], anchors: &[Option<Pose>]) -> Vec<Segment> {
                 DOWNHILL | CREST => 3,
                 DOWN_LEFT => 1,
                 DOWN_RIGHT => 2,
+                GRASS | SAND | RINSE | HOOP | FLAME | PHOTO => 0,
                 _ => code.min(5),
             };
             let boost = if let Some(i) = DRUM_CODES.iter().position(|c| *c == code) {
@@ -372,8 +424,15 @@ pub fn build_at(kinds: &[u8], anchors: &[Option<Pose>]) -> Vec<Segment> {
                 rise,
                 kind,
                 boost,
-                high_rails: code >= LOOP,
+                high_rails: (LOOP..=CREST).contains(&code),
+                surface: match code {
+                    GRASS => Surface::Grass,
+                    SAND => Surface::Sand,
+                    RINSE => Surface::Rinse,
+                    _ => Surface::Plastic,
+                },
                 launch: matches!(code, LAUNCH | FORK_LEFT),
+                arch: if matches!(code, HOOP | FLAME | PHOTO) { code } else { 0 },
                 owner,
                 start,
             };
@@ -663,6 +722,49 @@ pub fn cleat(r: &Segment, index: usize, time: f32) -> Pose {
     p.y = r.p.y + (s + LIFT_INSET) * pitch.sin() + (n - radius) * pitch.cos() + LIFT_FLIGHT_HEIGHT;
     p
 }
+pub const BIG_WHEEL_SCALE: f32 = 1.25;
+/// Per-model body, wheel layout and handling.
+pub struct Spec {
+    pub mass: f32,
+    /// Chassis half extents.
+    pub body: [f32; 3],
+    /// Cabin block half extents and its x offset.
+    pub cabin: [f32; 4],
+    pub axles: [[f32; 3]; 4],
+    /// Wheel radius scale.
+    pub wheel: f32,
+    pub bounce: f32,
+    /// Multiplier on the rolling resistance of grass and sand.
+    pub rough: f32,
+}
+impl Spec {
+    pub fn of(model: u8) -> Self {
+        let base = Self {
+            mass: 1.18,
+            body: [1.19, 0.13, 0.455],
+            cabin: [0.58, 0.16, 0.35, -0.12],
+            axles: AXLES,
+            wheel: 1.,
+            bounce: 0.16,
+            rough: 1.,
+        };
+        match model {
+            0 => base,
+            1 => Self { mass: 1.49, ..base },
+            2 => Self { mass: 1.34, ..base },
+            // The new models drive like the tuned ones the starter courses were fitted to (same
+            // body, mass and roof): the bike like the Sprint GT, the ATV like the Orchard Pickup
+            // and the hen like the Vista Wagon. They differ in how they take grass and sand.
+            3 => base,
+            4 => Self { mass: 1.34, rough: 0.6, ..base },
+            _ => Self { mass: 1.49, rough: 1.15, ..base },
+        }
+    }
+    /// The tuned model whose roof and mass this model borrows.
+    pub fn tuned(model: u8) -> u8 {
+        [0, 1, 2, 0, 2, 1][model.min(5) as usize]
+    }
+}
 pub struct Car {
     pub model: u8,
     pub paint: u8,
@@ -678,6 +780,22 @@ pub struct Car {
     recent_speed: f32,
     revving: bool,
     pub soaked: f32,
+    /// Seconds of "freshly rinsed" left after the wheels touched a pit mat.
+    pub rinse: f32,
+    /// How many separate pit mats this car has rolled across since it was placed.
+    pub rinses: u32,
+    /// Bit set of SPOILER, BIG_WHEELS, RIDER.
+    pub parts: u8,
+    /// Sticker pattern on the hood (0 is none).
+    pub sticker: u8,
+    /// Seconds the wheels have been off the deck.
+    pub air: f32,
+    /// Seconds left of the last arch effect, and which arch (HOOP, FLAME, PHOTO) it was.
+    pub glow: f32,
+    pub glow_kind: u8,
+    /// Arches passed since the car was placed: hoops, flames, photos.
+    pub passes: [u32; 3],
+    arch_side: Vec<(usize, f32)>,
     pub portal: f32,
     pub departure: Pose,
     pub arrival: Pose,
@@ -690,8 +808,16 @@ pub struct Sounds {
     pub bump: f32,
     pub rev: f32,
 }
+/// An arch a car just drove through.
+#[derive(Clone, Copy)]
+pub struct ArchEvent {
+    pub kind: u8,
+    pub at: Pose,
+    pub car: usize,
+}
 pub struct World {
     pub sounds: Sounds,
+    pub events: Vec<ArchEvent>,
     pipeline: PhysicsPipeline,
     islands: IslandManager,
     broad: BroadPhaseMultiSap,
@@ -742,6 +868,7 @@ impl World {
     pub fn new(road: &[Segment], buckets: &[Bucket]) -> Self {
         let mut w = Self {
             sounds: Sounds::default(),
+            events: vec![],
             pipeline: PhysicsPipeline::new(),
             islands: IslandManager::new(),
             broad: BroadPhaseMultiSap::new(),
@@ -767,7 +894,7 @@ impl World {
             w.colliders.insert(
                 ColliderBuilder::new(deck_shape(r))
                     .user_data(100 + index as u128)
-                    .friction(0.10)
+                    .friction(r.surface.friction())
                     .friction_combine_rule(CoefficientCombineRule::Min)
                     .build(),
             );
@@ -889,6 +1016,20 @@ impl World {
             .insert_with_parent(c.build(), h, &mut self.bodies);
     }
     pub fn spawn(&mut self, model: u8, paint: u8, road: &[Segment]) -> Car {
+        self.spawn_with(model, paint, 0, 0, road)
+    }
+    /// A car with clip-on parts (SPOILER, BIG_WHEELS, RIDER) and a hood sticker.
+    pub fn spawn_with(
+        &mut self,
+        model: u8,
+        paint: u8,
+        parts: u8,
+        sticker: u8,
+        road: &[Segment],
+    ) -> Car {
+        let spec = Spec::of(model);
+        let wheel_scale = spec.wheel * if parts & BIG_WHEELS != 0 { BIG_WHEEL_SCALE } else { 1. };
+        let lift = (wheel_scale - 1.) * 0.269;
         // When a fleet loads together, give each car a clear spot near the start.
         let clear = |p: Pose| {
             self.bodies.iter().all(|(_, b)| {
@@ -916,7 +1057,7 @@ impl World {
         let pitch = segment.rise.atan2(segment.len);
         let q = UnitQuaternion::from_axis_angle(&Vector3::y_axis(), -p.a)
             * UnitQuaternion::from_axis_angle(&Vector3::z_axis(), pitch);
-        let origin = vector![p.x, p.y + 0.075, p.z];
+        let origin = vector![p.x, p.y + 0.075 + lift, p.z];
 
         let base = RigidBodyBuilder::dynamic()
             .angular_damping(0.07)
@@ -929,22 +1070,22 @@ impl World {
         );
         self.attach(
             h,
-            ColliderBuilder::round_cuboid(1.19, 0.13, 0.455, 0.055)
+            ColliderBuilder::round_cuboid(spec.body[0], spec.body[1], spec.body[2], 0.055)
                 .translation(vector![0., 0.43, 0.])
-                .mass([1.18, 1.49, 1.34][model as usize])
+                .mass(spec.mass)
                 .friction(0.65)
                 .restitution(0.18),
         );
         self.attach(
             h,
-            ColliderBuilder::round_cuboid(0.58, 0.16, 0.35, 0.055)
-                .translation(vector![-0.12, 0.76, 0.])
+            ColliderBuilder::round_cuboid(spec.cabin[0], spec.cabin[1], spec.cabin[2], 0.055)
+                .translation(vector![spec.cabin[3], 0.76, 0.])
                 .mass(0.16),
         );
         // The tuned cabin block stops short of the modelled roof; this massless cap adds the
         // rest so a car landing on its roof or tumbling meets the ground with its roof.
-        self.attach(h, roof_collider(model).density(0.));
-        let wheels = AXLES.map(|a| {
+        self.attach(h, roof_collider(Spec::tuned(model)).density(0.));
+        let wheels = spec.axles.map(|a| {
             let offset = Vector3::from(a);
             let wh = self.bodies.insert(
                 base.clone()
@@ -953,11 +1094,11 @@ impl World {
             );
             self.attach(
                 wh,
-                ColliderBuilder::round_cylinder(0.067, 0.237, 0.032)
+                ColliderBuilder::round_cylinder(0.067, 0.237 * wheel_scale, 0.032)
                     .rotation(vector![FRAC_PI_2, 0., 0.])
                     .mass(0.07)
-                    .friction(0.8)
-                    .restitution(0.16),
+                    .friction(if parts & SPOILER != 0 { 1.0 } else { 0.8 })
+                    .restitution(spec.bounce),
             );
             self.joints.insert(
                 h,
@@ -984,6 +1125,15 @@ impl World {
             recent_speed: 0.,
             revving: false,
             soaked: 0.,
+            rinse: 0.,
+            rinses: 0,
+            parts,
+            sticker,
+            air: 0.,
+            glow: 0.,
+            glow_kind: 0,
+            passes: [0; 3],
+            arch_side: vec![],
             portal: 0.,
             departure: p,
             arrival: p,
@@ -994,7 +1144,7 @@ impl World {
     pub fn reconfigure(&mut self, road: &[Segment], buckets: &[Bucket], cars: &mut [Car]) {
         let mut next = Self::new(road, buckets);
         for c in cars {
-            let mut fresh = next.spawn(c.model, c.paint, road);
+            let mut fresh = next.spawn_with(c.model, c.paint, c.parts, c.sticker, road);
             for (old, new) in c
                 .wheels
                 .into_iter()
@@ -1011,6 +1161,9 @@ impl World {
             fresh.rotation = c.rotation;
             fresh.spin = c.spin;
             fresh.soaked = c.soaked;
+            fresh.rinse = c.rinse;
+            fresh.rinses = c.rinses;
+            fresh.passes = c.passes;
             fresh.portal = c.portal;
             fresh.departure = c.departure;
             fresh.arrival = c.arrival;
@@ -1189,25 +1342,63 @@ impl World {
             c.soaked = if wet { c.soaked + dt } else { 0. };
             c.portal = (c.portal - dt).max(0.);
             // Rolling resistance opposes horizontal travel only while wheels touch the deck.
-            let grounded = c.wheels.iter().any(|h| {
-                let wheel = self.bodies[*h].colliders()[0];
-                self.narrow.contact_pairs_with(wheel).any(|p| {
-                    p.has_any_active_contact
-                        && self
-                            .colliders
-                            .get(if p.collider1 == wheel {
-                                p.collider2
-                            } else {
-                                p.collider1
-                            })
-                            .is_some_and(|c| c.user_data >= 100)
-                })
-            });
-            if grounded {
+            let mut resistance = 0.0_f32;
+            let mut on_rinse = false;
+            for h in c.wheels {
+                let wheel = self.bodies[h].colliders()[0];
+                for pair in self.narrow.contact_pairs_with(wheel) {
+                    if !pair.has_any_active_contact {
+                        continue;
+                    }
+                    let other = if pair.collider1 == wheel {
+                        pair.collider2
+                    } else {
+                        pair.collider1
+                    };
+                    let Some(index) = self.colliders[other].user_data.checked_sub(100) else {
+                        continue;
+                    };
+                    if let Some(segment) = road.get(index as usize) {
+                        resistance = resistance.max(segment.surface.rolling_resistance());
+                        on_rinse |= segment.surface == Surface::Rinse;
+                    }
+                }
+                if resistance == Surface::Grass.rolling_resistance() {
+                    break;
+                }
+            }
+            if on_rinse {
+                if c.rinse <= 0. {
+                    c.rinses += 1;
+                }
+                c.rinse = RINSE_GLOW + dt;
+            }
+            c.rinse = (c.rinse - dt).max(0.);
+            c.air = if resistance > 0. { 0. } else { c.air + dt };
+            let spec = Spec::of(c.model);
+            let mut factor = spec.rough;
+            if c.parts & BIG_WHEELS != 0 {
+                factor *= 0.7;
+            }
+            // Only the loose surfaces (grass and sand) scale with the tyres.
+            let resistance = if resistance > Surface::Plastic.rolling_resistance() + 0.01 {
+                resistance * factor
+            } else {
+                resistance
+            };
+            if resistance > 0. {
                 let rb = &mut self.bodies[c.body];
                 let horizontal = vector![rb.linvel().x, 0., rb.linvel().z];
-                rb.apply_impulse(-horizontal.cap_magnitude(dt * 0.43) * rb.mass(), false);
+                rb.apply_impulse(-horizontal.cap_magnitude(dt * resistance) * rb.mass(), false);
             }
+            if c.parts & SPOILER != 0 {
+                // Downforce grows with the square of the speed.
+                let rb = &mut self.bodies[c.body];
+                let v = rb.linvel().norm();
+                let force = (0.012 * v * v).min(3. * 9.81);
+                rb.apply_impulse(vector![0., -force * rb.mass() * dt, 0.], false);
+            }
+            c.glow = (c.glow - dt).max(0.);
         }
         let settings = IntegrationParameters {
             dt,
@@ -1315,12 +1506,62 @@ impl World {
                 c.rest = 0.
             }
         }
+        for (ci, c) in cars.iter_mut().enumerate() {
+            for r in road.iter().filter(|r| r.arch != 0) {
+                let mid = r.at(0.5);
+                let (fx, fz) = (mid.a.cos(), mid.a.sin());
+                let rel = (c.p.x - mid.x, c.p.z - mid.z);
+                let along = rel.0 * fx + rel.1 * fz;
+                let side = rel.1 * fx - rel.0 * fz;
+                let before = c.arch_side.iter().position(|(o, _)| *o == r.owner);
+                let was = before.map(|i| c.arch_side[i].1);
+                match before {
+                    Some(i) => c.arch_side[i].1 = along,
+                    None => c.arch_side.push((r.owner, along)),
+                }
+                if was.is_some_and(|was| was.signum() != along.signum() && was.abs() < 1.5)
+                    && along.abs() < 1.5
+                    && side.abs() < 1.3
+                    && (c.p.y - mid.y).abs() < 1.6
+                {
+                    let k = usize::from(r.arch - HOOP);
+                    c.passes[k] += 1;
+                    c.glow = ARCH_GLOW;
+                    c.glow_kind = r.arch;
+                    self.events.push(ArchEvent {
+                        kind: r.arch,
+                        at: Pose { y: mid.y + 0.9, ..mid },
+                        car: ci,
+                    });
+                    let rb = &mut self.bodies[c.body];
+                    match r.arch {
+                        // The hoop kicks the car on and straightens it into the lane.
+                        HOOP => {
+                            let forward = vector![fx, 0., fz];
+                            let sideways = vector![-fz, 0., fx];
+                            let drift = rb.linvel().dot(&sideways);
+                            rb.apply_impulse((forward * 1.6 - sideways * drift * 0.7) * rb.mass(), true);
+                            // A hidden line: the hoop throws every junction onto its second path.
+                            for g in &mut self.gates {
+                                if !g.piece.launch {
+                                    g.waiting = true;
+                                }
+                            }
+                        }
+                        FLAME => rb.apply_impulse(vector![fx, 0., fz] * rb.mass() * 0.8, true),
+                        _ => {}
+                    }
+                }
+            }
+        }
         // Finish reading this solver step's contact graph before retiring any bodies.
         for c in cars.iter_mut() {
             if c.rest > 1.2 || c.soaked >= SOAK_TIME || c.stationary_seconds >= 60. {
                 let departure = c.p;
                 self.remove(c);
-                *c = self.spawn(c.model, c.paint, road);
+                let passes = c.passes;
+                *c = self.spawn_with(c.model, c.paint, c.parts, c.sticker, road);
+                c.passes = passes;
                 c.portal = 0.85;
                 c.departure = departure;
                 c.arrival = c.p;
