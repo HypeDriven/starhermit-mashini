@@ -12,7 +12,7 @@
     "metadataSource": "manual",
     "createdAt": "2026-11-20T15:34:44.200067+00:00",
     "coverArtSource": "manifest",
-    "coverArtUpdatedAt": "2026-12-01T18:19:47.659212+00:00",
+    "coverArtUpdatedAt": "2026-12-07T15:47:31.983568+00:00",
     "submittedByUserId": "2712e04e-461b-4d23-81ae-e40b429128a8",
     "submittedByUsername": "starhermit",
     "hosting": {
@@ -22,16 +22,16 @@
       "pinnedCommitSha": null,
       "deployedCommitSha": null,
       "deployError": null,
-      "deployedAt": "2026-12-01T18:19:47.658188+00:00",
+      "deployedAt": "2026-12-07T15:47:31.981134+00:00",
       "externalLaunchUrl": null,
-      "engineVersion": "1.55.0",
+      "engineVersion": "1.58.0",
       "deployWarning": null
     },
     "description": "A die-cast tabletop workshop. Build tracks, launch cars, and explore their moving parts.",
     "releaseNotesUpdatedAt": "2026-11-20T15:34:44.20049+00:00",
     "serverRuntime": null,
     "bannerArtSource": "manifest",
-    "bannerArtUpdatedAt": "2026-12-01T18:19:47.659212+00:00",
+    "bannerArtUpdatedAt": "2026-12-07T15:47:31.983568+00:00",
     "tags": [
       "Sandbox",
       "Physics",
@@ -43,18 +43,18 @@
     "links": [],
     "isDisabled": false
   },
-  "publishedAt": "2026-12-01T18:19:47.804Z",
-  "sourceCommit": "b31c39371208a199ead04e6b18e279e36187d0a6",
-  "bytesReceived": 13130198,
-  "archiveSha256": "d89e8239c84f7f0584276f8a81bfe3b0f7af0d68ca799a3cd1546993cd1c64e2",
+  "publishedAt": "2026-12-07T15:47:32.220Z",
+  "sourceCommit": "4cac2f648eb41aeabf5428eca8f5daa6543d4771",
+  "bytesReceived": 13304932,
+  "archiveSha256": "ed8be1b413863dd6ace9fe91179392860e0900e6738748aeab53135c12915b57",
   "result": {
     "clientPublished": true,
     "serverImageLoaded": false,
     "imageDigest": null,
-    "bytesReceived": 13130198,
+    "bytesReceived": 13304932,
     "mode": "replace",
     "filesRemoved": 0,
-    "engineVersion": "1.55.0",
+    "engineVersion": "1.58.0",
     "deployWarning": null
   }
 }
