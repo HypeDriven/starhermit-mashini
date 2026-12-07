@@ -12,4 +12,5 @@ previews/
 publication.json
 rust-toolchain.toml
 sh-job-out/
+out/
 .gitignore

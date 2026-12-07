@@ -1702,6 +1702,13 @@ impl Studio {
             _ => r#""msaa""#,
         };
         H::RENDERER.set("antialias", aa);
+        if !lite && self.level >= 4 {
+            // 1.58: contact-hardening sun shadows (PCSS); taps scale with the graphics level.
+            self.sun
+                .set("shadow.penumbra", r#"{"angle":0.8,"maxRadius":0.75}"#);
+        } else {
+            self.sun.set("shadow.penumbra", "null");
+        }
         if self.level >= 6 {
             H::RENDERER.set(
                 "contactShadows",

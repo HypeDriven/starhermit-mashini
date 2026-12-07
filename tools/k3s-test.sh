@@ -25,9 +25,9 @@ t = re.sub(r'members = \[.*?\]\n', 'members = [' + members.rstrip(', ') + ']\n',
 t = re.sub(r'exclude = \[.*?\]\n', '', t, count=1, flags=re.S)
 open(dst, 'w').write(t)
 PY
-rsync -a --exclude target --exclude .git --exclude sh-job-out "$here" "$stage/games/"
+rsync -a --exclude target --exclude .git --exclude sh-job-out --exclude out "$here" "$stage/games/"
 # K3S_FETCH="games/mashini/mashini.wasm …" copies those paths back into K3S_OUT (default ./sh-job-out/mashini-ci).
 fetch=(); for f in ${K3S_FETCH:-}; do fetch+=(--fetch "$f"); done; [ -n "${K3S_OUT:-}" ] && fetch+=(--out "$K3S_OUT")
 exec ~/sh/runtime/ci/sh-job.py --host "$HOST" --image "runtime:$ver" --ttl 172800 --cpu "${K3S_CPU:-4}" --mem "${K3S_MEM:-5Gi}" "${fetch[@]}" \
-  --name mashini-ci --tree "$stage" --timeout 3600 -- \
+  --name mashini-ci --take-over --tree "$stage" --timeout 3600 -- \
   "set -eo pipefail; cd games/mashini; for i in 1 2 3; do cargo fetch -q && break; sleep 10; done; $CMD"
