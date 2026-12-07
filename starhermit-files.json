@@ -49,7 +49,7 @@
     "cover.jpg": {"sha256": "ff2b83e4dee6a1c7e59f08a9eae2f906d621767a624d12aafeb85916aa7e5e1a", "size": 141301},
     "favicon.png": {"sha256": "73b09eed74770a57058346cbd2ecbe5f4010f4fded16f6f9dccfb937f1bc53fe", "size": 60143},
     "index.html": {"sha256": "0d1e34d5ff0803f94b361687172fa7b7f89016422aa658fe19d39bb4f1de0d99", "size": 1773},
-    "mashini.wasm": {"sha256": "f68b01043b8c96c96b2b72734966b5736ed0e85b1c98bfbfc545a2c145c16b7b", "size": 1602410},
+    "mashini.wasm": {"sha256": "76c14ad8ae41a85eb0a1290066c8fdbfc1c3729b779fb98bda44da34829e4f52", "size": 1602791},
     "meadow.opus": {"sha256": "475b99df64976da8e46dc2466ce6134fe0126c947f60cd92ee8c6c8d92c6259e", "size": 184514},
     "sfx/manifest.txt": {"sha256": "3bfab74102387efc0f77aa7fe4036e6505f6ccadc45b475306b6a28b09472918", "size": 459},
     "starhermit.txt": {"sha256": "49a285fbf25298a9a588c7851e43f9cc02d7f5ad02a32677b80582a4bab3c1a4", "size": 637}

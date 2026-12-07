@@ -48,3 +48,7 @@ pub fn show(accent: u32, outline: u32) {
         .finish();
     module_call("starhermit:input", "setCursor", &args);
 }
+
+pub fn hide() {
+    module_call("starhermit:input", "setCursor", r#"["none"]"#);
+}

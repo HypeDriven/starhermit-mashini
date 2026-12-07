@@ -80,6 +80,7 @@ struct Toybox {
     shown_roots: Vec<Handle>,
     portal_seen: Vec<f32>,
     follow_now: Option<(usize, f32)>,
+    cursor_hidden: bool,
     wake_until: f64,
     collision_clip: Rc<Cell<Handle>>,
     splash_clip: Rc<Cell<Handle>>,
@@ -2073,6 +2074,7 @@ impl Game for Toybox {
             shown_roots: vec![],
             portal_seen: vec![],
             follow_now: None,
+            cursor_hidden: false,
             wake_until: -1.,
             collision_clip: clip("assets/collision.wav"),
             splash_clip: clip("assets/splash.wav"),
@@ -2450,9 +2452,20 @@ impl Game for Toybox {
             }
         }
         self.arches(dt as f32, &f);
-        if follow.is_some() {
+        let hide_idle = follow.is_some();
+        if hide_idle != self.cursor_hidden {
+            self.cursor_hidden = hide_idle;
+            if hide_idle {
+                crate::cursor::hide();
+            } else {
+                crate::cursor::show(CREAM, INK);
+            }
+        }
+        if hide_idle {
             self.buttons.clear();
             self.menu_area = None;
+            OVERLAY.with(|o| o.borrow_mut().now.clear());
+            draw_overlay();
             return;
         }
         if self.grab.is_some() {

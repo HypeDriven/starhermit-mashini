@@ -56,7 +56,7 @@ Mashini is a die-cast toy car sandbox on a maple tabletop, built in Rust for the
 - **Toddler** (menu) hides the Tracks and Garage buttons; remembered between sessions. Layout and
   fleet are saved locally.
 - After 15 s idle the camera follows a car with framing chosen by its motion (fast, falling, sinking)
-  and hides the controls; any tap brings them back. Manual orbit and zoom can be enabled in the menu.
+  and hides the controls and mouse cursor; any input brings them back. Manual orbit and zoom can be enabled in the menu.
 
 ## Simulation
 
