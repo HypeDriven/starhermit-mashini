@@ -1,7 +1,7 @@
 # Mashini — running spec
 
 Mashini is a die-cast toy car sandbox on a maple tabletop, built in Rust for the StarHermit engine
-(1.58.0, WebGPU in browsers). Published on StarHermit as uploaded game `8d693360-e3f1-48f3-91e8-638834104c34`.
+(1.62.0, WebGPU in browsers). Published on StarHermit as uploaded game `8d693360-e3f1-48f3-91e8-638834104c34`.
 
 ## Play
 
@@ -117,3 +117,5 @@ Engine 1.57.0 (host API minor 57): the bucket water refracts only where `rendere
 Engine 1.58.0 (host API minor 58): the sun casts contact-hardening shadows (`shadow.penumbra`, 0.8° disc, 0.75 m max radius) from graphics level 4 up, staying crisp at wheel and support contact while softening under elevated tracks and airborne cars; lower levels and lite keep the plain shadow filter.
 
 The three newer models drive on the same tuned bodies as the first three (bike as the Sprint GT, ATV as the Orchard Pickup, hen as the Vista Wagon), so every starter course is completed by all six; they differ in how they take loose surfaces.
+
+Engine 1.62.0 (host API minor 62) is the pinned engine; the 1.58.0 shadow behaviour above is unchanged.
