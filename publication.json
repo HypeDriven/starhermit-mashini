@@ -12,7 +12,7 @@
     "metadataSource": "manual",
     "createdAt": "2026-11-20T15:34:44.200067+00:00",
     "coverArtSource": "manifest",
-    "coverArtUpdatedAt": "2026-12-17T15:04:01.711752+00:00",
+    "coverArtUpdatedAt": "2026-12-18T17:22:29.130894+00:00",
     "submittedByUserId": "2712e04e-461b-4d23-81ae-e40b429128a8",
     "submittedByUsername": "starhermit",
     "hosting": {
@@ -22,16 +22,16 @@
       "pinnedCommitSha": null,
       "deployedCommitSha": null,
       "deployError": null,
-      "deployedAt": "2026-12-17T15:04:01.71077+00:00",
+      "deployedAt": "2026-12-18T17:22:29.129928+00:00",
       "externalLaunchUrl": null,
-      "engineVersion": "1.71.0",
+      "engineVersion": "1.72.0",
       "deployWarning": null
     },
     "description": "A die-cast tabletop workshop. Build tracks, launch cars, and explore their moving parts.",
     "releaseNotesUpdatedAt": "2026-11-20T15:34:44.20049+00:00",
     "serverRuntime": null,
     "bannerArtSource": "manifest",
-    "bannerArtUpdatedAt": "2026-12-17T15:04:01.711752+00:00",
+    "bannerArtUpdatedAt": "2026-12-18T17:22:29.130894+00:00",
     "tags": [
       "Sandbox",
       "Physics",
@@ -43,10 +43,10 @@
     "links": [],
     "isDisabled": false
   },
-  "publishedAt": "2026-12-17T15:04:02.047Z",
-  "sourceCommit": "183333e6c6e9f01e08ed2d5cb9799cd021238d30",
-  "bytesReceived": 13305332,
-  "archiveSha256": "0319eca05b5434c9d03670713de2dbd06fc0ee6c6864f768699eed2c452d012b",
+  "publishedAt": "2026-12-18T17:22:29.258Z",
+  "sourceCommit": "3e43f256be4c16c15773d5c5e184308737d5392b",
+  "bytesReceived": 13304987,
+  "archiveSha256": "2109a082cdf46d96293ec4ab4e4fef33f60879e801c2c4cfbb1187a80931d80b",
   "result": {
     "staged": false,
     "promoteBy": null,
@@ -54,10 +54,10 @@
     "clientPublished": true,
     "serverImageLoaded": false,
     "imageDigest": null,
-    "bytesReceived": 13305332,
+    "bytesReceived": 13304987,
     "mode": "replace",
     "filesRemoved": 0,
-    "engineVersion": "1.71.0",
+    "engineVersion": "1.72.0",
     "deployWarning": null
   }
 }
